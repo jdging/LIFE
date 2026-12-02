@@ -196,6 +196,18 @@ api.setPeriod(api.computePeriod('range', { from: '2026-01-01', to: '2026-02-28' 
 assert.equal(api.computeFixedForPersona('jd_comun'), 80);
 assert.equal(api.computeFixedForPersona('pinki_comun'), 120);
 
+// Mes en curso con un solo sueldo cargado (100/0): un fijo Común dinámico debe seguir
+// apareciendo en Comunes, JD+Común y Pinki+Común usando el último reparto completo.
+api.setData([], [], dynamic, [
+  { mes: '2026-01', total_ingresos: 100, proporcion_jd: 60, proporcion_pinki: 40 },
+  { mes: '2026-02', total_ingresos: 50, proporcion_jd: 100, proporcion_pinki: 0 },
+]);
+api.setPeriod(api.computePeriod('range', { from: '2026-02-01', to: '2026-02-28' }));
+assert.deepEqual({ ...api.fixedAllocation(dynamic[0], '2026-02') }, { pct1: 60, pct2: 40 });
+assert.equal(api.computeFixedForPersona('comun'), 100);
+assert.equal(api.computeFixedForPersona('jd_comun'), 60);
+assert.equal(api.computeFixedForPersona('pinki_comun'), 40);
+
 assert.equal(api.gastosTotalState(100, 25, 5, true).total, 130);
 assert.equal(api.gastosTotalState(100, null, 5, false).total, null);
 assert.equal(api.gastosTotalState(100, null, 5, false).partial, 105);

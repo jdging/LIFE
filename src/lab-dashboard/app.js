@@ -104,12 +104,20 @@ function groupBy(rows, field) {
 // en DATA.resumen, o si no, el último mes anterior (o igual) con ingresos reales.
 // Nunca devuelve un mes posterior al consultado. Si no hay ninguno anterior con
 // datos, devuelve undefined — cada consumidor define su propio fallback de "sin datos".
+// Un mes solo sirve de referencia si ya tiene ingresos y AMBOS aportan (> 0%):
+// al inicio de un mes puede estar cargado solo un sueldo (100/0), y con eso los
+// gastos comunes de reparto dinámico dejaban de aparecer en Comunes y Pinki+Común.
+// En ese caso se usa el último mes anterior con reparto completo.
 function getMonthProportion(month) {
   const sorted = [...DATA.resumen].sort((a, b) => a.mes.localeCompare(b.mes));
   const exact = sorted.find((r) => r.mes === month);
-  if (exact && Number(exact.total_ingresos) > 0) return exact;
-  const previous = sorted.filter((r) => r.mes <= month && Number(r.total_ingresos) > 0);
+  if (exact && hasFullProportion(exact)) return exact;
+  const previous = sorted.filter((r) => r.mes <= month && hasFullProportion(r));
   return previous.length ? previous[previous.length - 1] : undefined;
+}
+
+function hasFullProportion(r) {
+  return Number(r.total_ingresos) > 0 && Number(r.proporcion_jd) > 0 && Number(r.proporcion_pinki) > 0;
 }
 
 // Gastos que generan deuda ENTRE JD y Pinki y todavía no fueron saldados:

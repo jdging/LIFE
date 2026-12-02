@@ -225,8 +225,10 @@ assert.equal(api.DATA.deudaPendiente.monto, 0);
 api.renderDeudaCard();
 assert.equal(element('g-deuda').textContent, '$0');
 assert.match(element('g-deuda-quien').textContent, /sin deuda pendiente/);
-assert.equal(api.getRowPct({ fecha: '2026-10-05', tipo_proporcion: 'dinamico' }).pct2, 0);
-assert.equal(api.fixedAllocation({ ...fixed, tipo_proporcion: 'dinamico' }, '2026-10').pct1, 100);
+// El resumen 100/0 (un solo sueldo cargado) no es un reparto completo: sin un mes
+// anterior con ambos sueldos, lo dinámico cae en 50/50 en vez de excluir a Pinki.
+assert.equal(api.getRowPct({ fecha: '2026-10-05', tipo_proporcion: 'dinamico' }).pct2, 50);
+assert.equal(api.fixedAllocation({ ...fixed, tipo_proporcion: 'dinamico' }, '2026-10').pct1, 50);
 assert.throws(() => api.adaptSummary({ ...summary, proportion: {} }), /proporción/);
 assert.throws(() => api.adaptSummary({ ...summary, proportion: { JD: 60, Pinki: 60 } }), /proporción/);
 assert.throws(() => api.adaptSummary({ ...summary, debt_pending_through_month: {} }), /deuda/);
