@@ -1,5 +1,8 @@
 # Contexto Actual - LIFE
 
+## Arranque de mes — publicado (2026-12-03)
+Gastos → "🌅 Arranque de mes": cuánto pone cada uno para los fijos Común pagados por transferencia/efectivo/débito (crédito y personales quedan afuera), con la proporción del mes y compensando la deuda pendiente hasta fin de ese mes. PDF A4 a color vía window.print. Saldar desde ahí usa `saldar-todas?hasta_mes=&esperado_deudor=&esperado_monto=` (409 si la deuda cambió) y, si la compensación es parcial, `&arrastre_monto=` deja el resto en `deuda_arrastres` (no es gasto; suma a la deuda). Backend antes que front.
+
 ## Recetas v2 — candidato LAB (2026-11-18)
 
 Sobre el commit web de producción `2cbae3a`, `lab/recetas-v2` agrega tarjetas expandibles, porciones editables sin recalcular ingredientes y borrado por archivo con confirmación y Deshacer. Los cambios de estado tienen control de versión y reintento seguro; se mantiene la clave de ingesta. No se cambia el esquema ni se instala Telegram. El acceso del grupo de JD/Pinki con Lasso se trata como piloto separado.

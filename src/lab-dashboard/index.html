@@ -64,7 +64,7 @@
         <h2 class="section-title">Gastos</h2>
         <div class="section-header-actions">
           <button type="button" class="btn-print" data-write-action onclick="openForm('expense')" disabled>Agregar gasto</button>
-          <button type="button" class="btn-print" onclick="printGastosResumen()">🖨️ Imprimir / Guardar PDF</button>
+          <button type="button" class="btn-print btn-arranque" onclick="openArranque()" title="Cuánto pone cada uno para los fijos comunes de principio de mes">🌅 Arranque de mes</button>
           <div class="persona-filter gastos-persona-filter" role="group" aria-label="Filtro por persona" id="persona-filter-top">
             <button class="persona-btn active" data-filter="comun" aria-pressed="true" onclick="setPersonaFiltro('comun')">Comunes</button>
             <button class="persona-btn" data-filter="jd_comun" aria-pressed="false" onclick="setPersonaFiltro('jd_comun')">JD+Común</button>
@@ -557,6 +557,24 @@
     LIFE — Finanzas · <span id="footer-status">Comprobando conexión</span>.
   </footer>
 </div>
+
+<!-- Arranque de mes: vista previa (pantalla) + hoja imprimible (PDF) -->
+<div class="am-overlay" id="arranque-modal" hidden>
+  <div class="am-dialog" role="dialog" aria-modal="true" aria-labelledby="arranque-title">
+    <div class="am-toolbar">
+      <h2 id="arranque-title" tabindex="-1">🌅 Arranque de mes</h2>
+      <div class="am-months" id="arranque-months" role="group" aria-label="Mes del arranque"></div>
+      <div class="am-actions">
+        <button type="button" class="btn-print" id="arranque-pdf" onclick="printArranque()" disabled>📄 Guardar PDF / Compartir</button>
+        <button type="button" class="fijos-secondary" onclick="closeArranque()">Cerrar</button>
+      </div>
+    </div>
+    <div id="arranque-preview" class="am-preview" aria-live="polite"></div>
+    <div id="arranque-saldar" class="am-saldar"></div>
+    <p class="am-legacy">¿Buscabas el resumen general del período (variables, fijos, cuotas)? <button type="button" class="fijos-link" onclick="printGastosResumen()">Imprimir resumen del período</button></p>
+  </div>
+</div>
+<div class="arranque-print" id="arranque-print" aria-hidden="true"></div>
 
 <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.3/dist/chart.umd.min.js"></script>
 <script src="app.js"></script>

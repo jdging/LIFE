@@ -2,6 +2,7 @@
 inversiones, cuotas, proporción dinámica y deudas.
 """
 
+import math
 import sqlite3
 import sys
 import tempfile
@@ -555,6 +556,116 @@ class TestSaldarTodasLasDeudas(unittest.TestCase):
             "SELECT fila_id FROM auditoria WHERE tabla = 'gastos' AND accion = 'saldar'"
         ).fetchall()
         self.assertEqual({row["fila_id"] for row in auditoria}, {jd_id, pinki_id})
+
+    def test_hasta_mes_no_salda_gastos_de_meses_posteriores(self):
+        # Arranque de mes: se compensa la deuda hasta fin del mes del reporte;
+        # una cuota de enero cargada por adelantado sigue pendiente.
+        dic_id = db.insert_gasto(self.conn, {
+            "fecha": "2026-12-31", "monto": 100000.0, "categoria": "Hogar",
+            "pagado_por": "JD", "confirmado": True,
+        })
+        ene_id = db.insert_gasto(self.conn, {
+            "fecha": "2027-01-01", "monto": 30000.0, "categoria": "Hogar",
+            "pagado_por": "Pinki", "confirmado": True,
+        })
+        resultado = db.saldar_todas_las_deudas(self.conn, "test", hasta_mes="2026-12")
+        self.assertEqual({f["id"] for f in resultado["expenses"]}, {dic_id})
+        gastos = {row["id"]: row for row in db.get_gastos(self.conn)}
+        self.assertIsNotNone(gastos[dic_id]["saldado"])
+        self.assertIsNone(gastos[ene_id]["saldado"])
+        self.assertEqual(db.calcular_deudas_pendientes(self.conn, hasta_mes="2026-12")["monto"], 0)
+
+    def test_hasta_mes_sin_deudas_en_el_corte_no_salda_las_futuras(self):
+        futuro_id = db.insert_gasto(self.conn, {
+            "fecha": "2027-02-10", "monto": 30000.0, "categoria": "Hogar",
+            "pagado_por": "Pinki", "confirmado": True,
+        })
+        with self.assertRaises(ValueError):
+            db.saldar_todas_las_deudas(self.conn, "test", hasta_mes="2026-12")
+        gastos = {row["id"]: row for row in db.get_gastos(self.conn)}
+        self.assertIsNone(gastos[futuro_id]["saldado"])
+
+    def test_esperado_distinto_no_salda_nada(self):
+        gasto_id = db.insert_gasto(self.conn, {
+            "fecha": "2026-12-05", "monto": 100.5, "categoria": "Hogar",
+            "pagado_por": "JD", "confirmado": True,
+        })
+        deuda = db.calcular_deudas_pendientes(self.conn, hasta_mes="2026-12")
+        esperado_monto = math.ceil(deuda["monto"])
+        with self.assertRaises(ValueError):
+            db.saldar_todas_las_deudas(self.conn, "test", hasta_mes="2026-12", esperado=("Pinki", esperado_monto + 1))
+        with self.assertRaises(ValueError):
+            db.saldar_todas_las_deudas(self.conn, "test", hasta_mes="2026-12", esperado=("JD", esperado_monto))
+        self.assertIsNone({r["id"]: r for r in db.get_gastos(self.conn)}[gasto_id]["saldado"])
+        resultado = db.saldar_todas_las_deudas(self.conn, "test", hasta_mes="2026-12", esperado=("Pinki", esperado_monto))
+        self.assertEqual(resultado["count"], 1)
+
+    def test_arrastre_salda_todo_y_deja_el_resto_como_deuda(self):
+        # JD paga 1000 con reparto 0/100 → Pinki le debe 1000 a JD.
+        gasto_id = db.insert_gasto(self.conn, {
+            "fecha": "2026-12-05", "monto": 1000.0, "categoria": "Hogar", "pagado_por": "JD",
+            "tipo_proporcion": "custom", "proporcion_jd": 0, "proporcion_pinki": 100, "confirmado": True,
+        })
+        self.assertEqual(db.calcular_deudas_pendientes(self.conn, hasta_mes="2026-12")["monto"], 1000)
+        total_gastos_antes = sum(g["monto"] for g in db.get_gastos(self.conn))
+        resultado = db.saldar_todas_las_deudas(
+            self.conn, "test", hasta_mes="2026-12", esperado=("Pinki", 1000), arrastre=300,
+        )
+        self.assertEqual(resultado["count"], 1)
+        self.assertEqual(resultado["carryover"]["monto"], 300)
+        self.assertEqual(resultado["carryover"]["deudor"], "Pinki")
+        self.assertEqual(resultado["carryover"]["acreedor"], "JD")
+        self.assertLessEqual(resultado["carryover"]["fecha"], "2026-12-31")
+        self.assertIsNotNone({g["id"]: g for g in db.get_gastos(self.conn)}[gasto_id]["saldado"])
+        # El arrastre no es un gasto: no cambia los totales de gastos.
+        self.assertEqual(sum(g["monto"] for g in db.get_gastos(self.conn)), total_gastos_antes)
+        deuda = db.calcular_deudas_pendientes(self.conn, hasta_mes="2026-12")
+        self.assertEqual((deuda["deudor"], deuda["monto"]), ("Pinki", 300))
+        self.assertEqual(db.calcular_deudas_pendientes(self.conn)["monto"], 300)
+        self.assertEqual(db.calcular_deudas_pendientes(self.conn, hasta_mes="2027-01")["monto"], 300)
+        auditoria = self.conn.execute(
+            "SELECT accion FROM auditoria WHERE tabla = 'deuda_arrastres'").fetchall()
+        self.assertEqual([r["accion"] for r in auditoria], ["crear"])
+
+        # El mes siguiente: un gasto nuevo de Pinki por JD (JD le debe 100) neto 200.
+        db.insert_gasto(self.conn, {
+            "fecha": "2027-01-05", "monto": 100.0, "categoria": "Hogar", "pagado_por": "Pinki",
+            "tipo_proporcion": "custom", "proporcion_jd": 100, "proporcion_pinki": 0, "confirmado": True,
+        })
+        deuda = db.calcular_deudas_pendientes(self.conn, hasta_mes="2027-01")
+        self.assertEqual((deuda["deudor"], deuda["monto"]), ("Pinki", 200))
+        resultado = db.saldar_todas_las_deudas(self.conn, "test", hasta_mes="2027-01", esperado=("Pinki", 200))
+        self.assertEqual((resultado["count"], resultado["carryovers_settled"], resultado["carryover"]), (1, 1, None))
+        self.assertEqual(db.calcular_deudas_pendientes(self.conn)["monto"], 0)
+        self.assertEqual(db.get_arrastres_pendientes(self.conn), [])
+
+    def test_solo_arrastres_pendientes_se_pueden_saldar(self):
+        db.insert_gasto(self.conn, {
+            "fecha": "2026-12-05", "monto": 500.0, "categoria": "Hogar", "pagado_por": "Pinki",
+            "tipo_proporcion": "custom", "proporcion_jd": 100, "proporcion_pinki": 0, "confirmado": True,
+        })
+        db.saldar_todas_las_deudas(self.conn, "test", esperado=("JD", 500), arrastre=200)
+        resultado = db.saldar_todas_las_deudas(self.conn, "test")
+        self.assertEqual((resultado["count"], resultado["carryovers_settled"]), (0, 1))
+        with self.assertRaises(ValueError):
+            db.saldar_todas_las_deudas(self.conn, "test")
+
+    def test_arrastre_invalido_no_escribe_nada(self):
+        gasto_id = db.insert_gasto(self.conn, {
+            "fecha": "2026-12-05", "monto": 1000.0, "categoria": "Hogar", "pagado_por": "JD",
+            "tipo_proporcion": "custom", "proporcion_jd": 0, "proporcion_pinki": 100, "confirmado": True,
+        })
+        for kwargs in ({"arrastre": 300}, {"esperado": ("Pinki", 1000), "arrastre": 1000},
+                       {"esperado": ("Pinki", 1000), "arrastre": 0}, {"esperado": ("Pinki", 999), "arrastre": 10}):
+            with self.assertRaises(ValueError):
+                db.saldar_todas_las_deudas(self.conn, "test", hasta_mes="2026-12", **kwargs)
+        self.assertIsNone({g["id"]: g for g in db.get_gastos(self.conn)}[gasto_id]["saldado"])
+        self.assertEqual(db.get_arrastres_pendientes(self.conn), [])
+
+    def test_hasta_mes_invalido_levanta_value_error(self):
+        for valor in ("2026-13", "2026-1", "dic"):
+            with self.assertRaises(ValueError):
+                db.saldar_todas_las_deudas(self.conn, "test", hasta_mes=valor)
 
     def test_sin_deudas_pendientes_levanta_value_error_sin_tocar_nada(self):
         db.insert_gasto(self.conn, {

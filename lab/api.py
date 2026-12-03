@@ -224,6 +224,17 @@ _STATUS_TEXT = {
 }
 
 
+def _public_carryover(row):
+    """Saldo de deuda arrastrado (tabla deuda_arrastres) para la API."""
+    if row is None:
+        return None
+    return {
+        "id": row["id"], "fecha": row["fecha"], "deudor": row["deudor"],
+        "acreedor": row["acreedor"], "monto": float(_stored_money(row["monto"])),
+        "nota": row["nota"], "saldado": row["saldado"],
+    }
+
+
 def _is_iso_month(value):
     if not isinstance(value, str) or not _MONTH_RE.match(value):
         return False
@@ -385,6 +396,7 @@ class _App:
         "supermercado_history": {"cursor"},
         "list_expenses": {"month"}, "list_fixed": {"dateISO"},
         "fixed_range": {"fromISO", "toISO"}, "summary": {"month"},
+        "saldar_todas_expenses": {"hasta_mes", "esperado_deudor", "esperado_monto", "arrastre_monto"},
         "list_categories": {"tipo"},
         "comprobantes_dedupe": {"hash", "monto", "fecha", "comercio", "nro_operacion"},
         "get_telegram_borrador": {"chat", "usuario"},
@@ -744,14 +756,40 @@ class _App:
         # ocurrieron ANTES del commit (brief t_38a7253f, hallazgo 2 del
         # revisor): este handler solo serializa lo ya calculado, nunca valida
         # después de que la escritura quedó confirmada.
+        # `hasta_mes` opcional (reporte "Arranque de mes"): salda sólo la deuda
+        # con fecha hasta el fin de ese mes, igual que la card de deuda.
+        # (Los parámetros permitidos se validan en QUERY_FIELDS.)
+        hasta_mes = ctx.query_param("hasta_mes")
+        if hasta_mes is not None and not _is_iso_month(hasta_mes):
+            return self._error(start_response, 400, "hasta_mes debe ser 'YYYY-MM' válido.")
+        # Deuda que el usuario vio (deudor + pesos enteros hacia arriba): si no
+        # coincide con la recalculada dentro de la transacción, 409 sin saldar.
+        esperado_deudor = ctx.query_param("esperado_deudor")
+        esperado_monto = ctx.query_param("esperado_monto")
+        esperado = None
+        if esperado_deudor is not None or esperado_monto is not None:
+            if esperado_deudor not in ("JD", "Pinki") or not re.fullmatch(r"[1-9]\d{0,14}", esperado_monto or ""):
+                return self._error(start_response, 400, "esperado_deudor y esperado_monto deben venir juntos y ser válidos.")
+            esperado = (esperado_deudor, int(esperado_monto))
+        # Compensación parcial: lo que falta queda como deuda arrastrada.
+        arrastre_monto = ctx.query_param("arrastre_monto")
+        arrastre = None
+        if arrastre_monto is not None:
+            if esperado is None or not re.fullmatch(r"[1-9]\d{0,14}", arrastre_monto) or int(arrastre_monto) >= esperado[1]:
+                return self._error(start_response, 400, "arrastre_monto requiere la deuda esperada y debe ser menor que ella.")
+            arrastre = int(arrastre_monto)
         try:
-            resultado = db.saldar_todas_las_deudas(conn, SERVER_ACTOR)
+            resultado = db.saldar_todas_las_deudas(
+                conn, SERVER_ACTOR, hasta_mes=hasta_mes, esperado=esperado, arrastre=arrastre,
+            )
         except ValueError as exc:
             return self._error(start_response, 409, str(exc))
         return self._json(start_response, 200, {
             "expenses": [_public_expense(row) for row in resultado["expenses"]],
             "count": resultado["count"],
             "total": resultado["total"],
+            "carryovers_settled": resultado["carryovers_settled"],
+            "carryover": _public_carryover(resultado["carryover"]),
         })
 
     # --- income ----------------------------------------------------------
@@ -1310,6 +1348,9 @@ class _App:
             "proportion": db.calcular_proporcion_mes(conn, month),
             "debt_month": db.calcular_deudas_mes(conn, month),
             "debt_pending_through_month": db.calcular_deudas_pendientes(conn, hasta_mes=month),
+            "debt_carryovers_pending": [
+                _public_carryover(row) for row in db.get_arrastres_pendientes(conn, hasta_mes=month)
+            ],
             "debt_status": db.calcular_estado_saldado_mes(conn, month),
         }
 

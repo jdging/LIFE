@@ -152,6 +152,9 @@ test('every contracted method forwards the exact path and query to the configure
     ['DELETE', '/api/expenses/1'],
     ['POST', '/api/expenses/1/saldar'],
     ['POST', '/api/expenses/saldar-todas'],
+    ['POST', '/api/expenses/saldar-todas?hasta_mes=2026-12'],
+    ['POST', '/api/expenses/saldar-todas?hasta_mes=2026-12&esperado_deudor=Pinki&esperado_monto=381882'],
+    ['POST', '/api/expenses/saldar-todas?hasta_mes=2026-12&esperado_deudor=JD&esperado_monto=600000&arrastre_monto=113174'],
     ['GET', '/api/income'],
     ['POST', '/api/income', '{}'],
     ['PATCH', '/api/income/2', '{}'],
@@ -276,6 +279,9 @@ test('query whitelist validates names, multiplicity, dates, and method scope', a
     '/api/expenses/1?month=2026-10', '/api/inventory?month=2026-10',
     '/api/categories?tag=x', '/api/categories?tipo=Gasto&tipo=Ingreso',
     '/api/categories?tipo=Factura', '/api/expenses/saldar-todas?x=1',
+    '/api/expenses/saldar-todas?hasta_mes=2026-13', '/api/expenses/saldar-todas?hasta_mes=2026-12&hasta_mes=2027-01',
+    '/api/expenses/saldar-todas?esperado_deudor=Comun', '/api/expenses/saldar-todas?esperado_monto=0',
+    '/api/expenses/saldar-todas?esperado_monto=12.5', '/api/expenses/saldar-todas?arrastre_monto=-1',
   ];
   let calls = 0;
   await withHarness(async () => {

@@ -322,6 +322,21 @@ CREATE TABLE IF NOT EXISTS tarjeta_vencimientos (
     vencimiento_pago TEXT,
     created_at TEXT NOT NULL
 );
+
+-- Deuda arrastrada (Arranque de mes): cuando la compensación de un mes no
+-- alcanza a cubrir toda la deuda, se saldan los gastos y lo que falta queda
+-- acá como saldo pendiente. NO es un gasto: no suma a totales de gastos,
+-- sólo a la deuda neta (calcular_deudas_pendientes) hasta que se salda.
+CREATE TABLE IF NOT EXISTS deuda_arrastres (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    fecha TEXT NOT NULL,
+    deudor TEXT NOT NULL CHECK (deudor IN ('JD', 'Pinki')),
+    acreedor TEXT NOT NULL CHECK (acreedor IN ('JD', 'Pinki') AND acreedor <> deudor),
+    monto REAL NOT NULL CHECK (monto > 0),
+    nota TEXT,
+    saldado TEXT,
+    created_at TEXT NOT NULL
+);
 """
 
 
@@ -1277,8 +1292,29 @@ def _pct_contraparte(conn: sqlite3.Connection, gasto: dict, cache: dict) -> floa
     return pct_pinki if gasto["pagado_por"] == "JD" else pct_jd
 
 
-def saldar_todas_las_deudas(conn: sqlite3.Connection, actor: str) -> dict:
+def saldar_todas_las_deudas(
+    conn: sqlite3.Connection, actor: str, hasta_mes: Optional[str] = None,
+    esperado: Optional[tuple] = None, arrastre: Optional[int] = None,
+) -> dict:
     """Salda de una sola vez TODA la deuda pendiente entre JD y Pinki.
+
+    También salda los saldos arrastrados (`deuda_arrastres`) del mismo corte.
+    `arrastre` (pesos enteros, requiere `esperado`, menor que el monto
+    esperado): compensación PARCIAL del Arranque de mes. Se salda todo y en
+    la misma transacción se registra un saldo arrastrado nuevo por lo que
+    falta, a cargo del mismo deudor, fechado min(hoy, fin de `hasta_mes`).
+
+    `hasta_mes` ('YYYY-MM') opcional: limita el universo a gastos con
+    `fecha <= último día de ese mes`, el mismo corte que
+    `calcular_deudas_pendientes(hasta_mes=...)` y la card de deuda. Lo usa el
+    reporte "Arranque de mes" para no saldar cuotas de meses futuros que
+    todavía no se compensaron. Sin `hasta_mes`, comportamiento histórico.
+
+    `esperado` (`(deudor, monto_en_pesos_enteros_redondeado_hacia_arriba)`)
+    opcional: dentro del mismo `BEGIN IMMEDIATE` se recalcula la deuda neta
+    (`calcular_deudas_pendientes(hasta_mes)`) y, si no coincide con lo que el
+    usuario vio en el reporte, se levanta `ValueError` sin saldar nada. Evita
+    saldar un gasto cargado entre que se generó el reporte y se confirmó.
 
     Universo EXACTO que la deuda neta mostrada al usuario (brief t_38a7253f,
     hallazgo 1 del revisor independiente): gastos activos (`deleted_at IS
@@ -1312,18 +1348,42 @@ def saldar_todas_las_deudas(conn: sqlite3.Connection, actor: str) -> dict:
     actualizadas (mismo formato que devuelve `saldar_gasto` por fila) y el
     monto total saldado (suma de `monto`, no el saldo neto entre personas).
     """
+    if hasta_mes is not None and not _FORMATO_MES.match(hasta_mes):
+        raise ValueError("hasta_mes debe ser 'YYYY-MM' válido.")
+    if arrastre is not None:
+        if esperado is None:
+            raise ValueError("arrastre requiere la deuda esperada.")
+        if isinstance(arrastre, bool) or not isinstance(arrastre, int) or not 0 < arrastre < int(esperado[1]):
+            raise ValueError("arrastre debe ser un entero positivo menor que la deuda.")
     conn.execute("BEGIN IMMEDIATE")
     try:
-        candidatas = conn.execute(
-            "SELECT * FROM gastos WHERE pagado_por IN ('JD', 'Pinki') "
-            "AND saldado IS NULL AND deleted_at IS NULL"
-        ).fetchall()
+        if esperado is not None:
+            actual = calcular_deudas_pendientes(conn, hasta_mes=hasta_mes)
+            actual_monto = math.ceil(round(float(actual["monto"] or 0), 6))
+            if (actual["deudor"], actual_monto) != (esperado[0], int(esperado[1])):
+                raise ValueError(
+                    "La deuda cambió desde que se generó el reporte "
+                    f"(ahora {actual['deudor'] or 'nadie'} debe ${actual_monto}). "
+                    "Volvé a generarlo antes de saldar."
+                )
+        if hasta_mes is None:
+            candidatas = conn.execute(
+                "SELECT * FROM gastos WHERE pagado_por IN ('JD', 'Pinki') "
+                "AND saldado IS NULL AND deleted_at IS NULL"
+            ).fetchall()
+        else:
+            candidatas = conn.execute(
+                "SELECT * FROM gastos WHERE pagado_por IN ('JD', 'Pinki') "
+                "AND saldado IS NULL AND deleted_at IS NULL AND fecha <= ?",
+                (_ultimo_dia_mes(hasta_mes),),
+            ).fetchall()
         cache_proporciones: dict = {}
         filas = [
             row for row in candidatas
             if _pct_contraparte(conn, dict(row), cache_proporciones) > 0
         ]
-        if not filas:
+        arrastres = get_arrastres_pendientes(conn, hasta_mes=hasta_mes)
+        if not filas and not arrastres:
             raise ValueError("No hay deudas pendientes para saldar.")
 
         total = Decimal(0)
@@ -1337,11 +1397,11 @@ def saldar_todas_las_deudas(conn: sqlite3.Connection, actor: str) -> dict:
         hoy = date.today().isoformat()
 
         placeholders = ",".join("?" * len(ids))
-        cursor = conn.execute(
+        actualizadas_count = conn.execute(
             f"UPDATE gastos SET saldado = ? WHERE id IN ({placeholders}) AND saldado IS NULL",
             (hoy, *ids),
-        )
-        if cursor.rowcount != len(ids):
+        ).rowcount if ids else 0
+        if actualizadas_count != len(ids):
             raise ValueError(
                 "Las deudas pendientes cambiaron por otra operación concurrente "
                 "(detectado al aplicar el saldado masivo)."
@@ -1359,11 +1419,53 @@ def saldar_todas_las_deudas(conn: sqlite3.Connection, actor: str) -> dict:
                 (actualizada["id"], actor, snapshots[actualizada["id"]],
                  json.dumps(actualizada, ensure_ascii=False), _now()),
             )
+        for previo in arrastres:
+            cursor = conn.execute(
+                "UPDATE deuda_arrastres SET saldado = ? WHERE id = ? AND saldado IS NULL",
+                (hoy, previo["id"]),
+            )
+            if cursor.rowcount != 1:
+                raise ValueError("Las deudas pendientes cambiaron por otra operación concurrente.")
+            conn.execute(
+                """
+                INSERT INTO auditoria (tabla, fila_id, accion, actor, antes_json, despues_json, creado_en)
+                VALUES ('deuda_arrastres', ?, 'saldar', ?, ?, ?, ?)
+                """,
+                (previo["id"], actor, json.dumps(previo, ensure_ascii=False),
+                 json.dumps({**previo, "saldado": hoy}, ensure_ascii=False), _now()),
+            )
+        nuevo_arrastre = None
+        if arrastre is not None and esperado is not None:
+            deudor = esperado[0]
+            acreedor = "JD" if deudor == "Pinki" else "Pinki"
+            fecha = hoy if hasta_mes is None else min(hoy, _ultimo_dia_mes(hasta_mes))
+            def pesos(n: int) -> str:
+                return "$ " + f"{n:,}".replace(",", ".")
+            nota = (f"Resto del Arranque de {hasta_mes or hoy[:7]}: deuda {pesos(int(esperado[1]))}, "
+                    f"compensado {pesos(int(esperado[1]) - arrastre)}")
+            cursor = conn.execute(
+                "INSERT INTO deuda_arrastres (fecha, deudor, acreedor, monto, nota, saldado, created_at) "
+                "VALUES (?, ?, ?, ?, ?, NULL, ?)",
+                (fecha, deudor, acreedor, float(arrastre), nota, _now()),
+            )
+            nuevo_arrastre = dict(conn.execute(
+                "SELECT * FROM deuda_arrastres WHERE id = ?", (cursor.lastrowid,)
+            ).fetchone())
+            conn.execute(
+                """
+                INSERT INTO auditoria (tabla, fila_id, accion, actor, antes_json, despues_json, creado_en)
+                VALUES ('deuda_arrastres', ?, 'crear', ?, NULL, ?, ?)
+                """,
+                (nuevo_arrastre["id"], actor, json.dumps(nuevo_arrastre, ensure_ascii=False), _now()),
+            )
     except Exception:
         conn.rollback()
         raise
     conn.commit()
-    return {"expenses": actualizadas, "count": len(actualizadas), "total": float(total)}
+    return {
+        "expenses": actualizadas, "count": len(actualizadas), "total": float(total),
+        "carryovers_settled": len(arrastres), "carryover": nuevo_arrastre,
+    }
 
 
 def get_estado(
@@ -3205,6 +3307,21 @@ def calcular_estado_saldado_mes(conn: sqlite3.Connection, mes: str) -> str:
     return "parcial"
 
 
+def get_arrastres_pendientes(conn: sqlite3.Connection, hasta_mes: Optional[str] = None) -> list:
+    """Saldos de deuda arrastrados (`deuda_arrastres`) sin saldar, opcionalmente
+    con `fecha <= último día de hasta_mes` (mismo corte que la deuda)."""
+    if hasta_mes is not None:
+        rows = conn.execute(
+            "SELECT * FROM deuda_arrastres WHERE saldado IS NULL AND fecha <= ? ORDER BY fecha, id",
+            (_ultimo_dia_mes(hasta_mes),),
+        ).fetchall()
+    else:
+        rows = conn.execute(
+            "SELECT * FROM deuda_arrastres WHERE saldado IS NULL ORDER BY fecha, id"
+        ).fetchall()
+    return [dict(row) for row in rows]
+
+
 def _ultimo_dia_mes(mes: str) -> str:
     """Devuelve 'YYYY-MM-DD' del último día de `mes` ('YYYY-MM')."""
     import calendar
@@ -3255,6 +3372,13 @@ def calcular_deudas_pendientes(conn: sqlite3.Connection, hasta_mes: Optional[str
 
     proporciones_por_mes: dict = {}
     saldo_a_favor_de_jd = 0.0
+
+    # Deuda arrastrada de un Arranque de mes con compensación parcial.
+    for arrastre in get_arrastres_pendientes(conn, hasta_mes=hasta_mes):
+        if arrastre["deudor"] == "Pinki":
+            saldo_a_favor_de_jd += arrastre["monto"]
+        else:
+            saldo_a_favor_de_jd -= arrastre["monto"]
 
     for row in rows:
         gasto = dict(row)

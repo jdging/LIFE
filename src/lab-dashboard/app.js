@@ -136,10 +136,97 @@ function getDebtRows() {
   });
 }
 
+// ── ARRANQUE DE MES (cálculo puro) ─────────────────────────────────────────
+// Pedido de Juan (2026-12-03): a principio de mes hay fijos COMUNES que se
+// pagan por transferencia, efectivo o débito (alquiler, expensas, seguro…).
+// El reporte dice cuánto pone cada uno: su parte según la proporción del mes,
+// compensando la deuda pendiente entre ambos. Los fijos en crédito van en el
+// resumen de la tarjeta y los personales los paga cada uno: no entran.
+const ARRANQUE_MEDIOS = ['Transferencia', 'Efectivo', 'Débito'];
+
+function isArranqueFijo(row) {
+  return row?.responsable === 'Común' && ARRANQUE_MEDIOS.includes(row?.medio_pago);
+}
+
+// items: [{nombre, monto, pct1, pct2, …}] con el reparto ya resuelto
+// (pct1 = JD, pct2 = Pinki, escala 0–100). debt: {deudor, acreedor, monto}.
+// Todo en pesos enteros: la parte de Pinki de cada fila es total − JD, así
+// cada fila y el total cierran exacto. Si la deuda supera lo que le toca al
+// acreedor, el acreedor pone 0 y el resto queda como remanente.
+function computeArranqueMes(items, debt) {
+  const lines = [];
+  const invalid = [];
+  items.forEach((item) => {
+    const total = Math.round(Number(item.monto) || 0);
+    const pct1 = Number(item.pct1);
+    const pct2 = Number(item.pct2);
+    if (!Number.isFinite(pct1) || !Number.isFinite(pct2) || Math.abs(pct1 + pct2 - 100) > 0.001) {
+      invalid.push({ ...item, total });
+      return;
+    }
+    const jd = Math.round(total * pct1 / 100);
+    lines.push({ ...item, total, jd, pinki: total - jd });
+  });
+  const parte = {
+    [P1]: lines.reduce((acc, line) => acc + line.jd, 0),
+    [P2]: lines.reduce((acc, line) => acc + line.pinki, 0),
+  };
+  const total = parte[P1] + parte[P2];
+  const pone = { ...parte };
+  const valid = debt && [P1, P2].includes(debt.deudor) && [P1, P2].includes(debt.acreedor)
+    && debt.deudor !== debt.acreedor && arranqueDebtPesos(debt.monto) > 0;
+  const deuda = valid
+    ? { deudor: debt.deudor, acreedor: debt.acreedor, monto: arranqueDebtPesos(debt.monto) }
+    : { deudor: null, acreedor: null, monto: 0 };
+  let compensado = 0;
+  if (deuda.monto > 0) {
+    compensado = Math.min(deuda.monto, parte[deuda.acreedor]);
+    pone[deuda.deudor] += compensado;
+    pone[deuda.acreedor] -= compensado;
+  }
+  return {
+    lines, invalid, total, parte, pone,
+    deuda: { ...deuda, compensado, remanente: deuda.monto - compensado },
+  };
+}
+
+// Deuda en pesos enteros hacia arriba (una deuda de centavos no desaparece);
+// mismo criterio que db.saldar_todas_las_deudas(esperado=...).
+function arranqueDebtPesos(monto) {
+  const value = Number(monto);
+  if (!Number.isFinite(value) || value <= 0) return 0;
+  return Math.ceil(Math.round(value * 1e6) / 1e6);
+}
+
+// Qué proporción usa el reporte para `month` y cómo contarlo.
+// getMonthProportion ya cae al último mes con los dos sueldos cargados.
+function arranqueProportionInfo(month) {
+  const entry = getMonthProportion(month);
+  if (!entry) return { mes: null, fallback: false, missing: true, pct1: 50, pct2: 50 };
+  return {
+    mes: entry.mes, fallback: entry.mes !== month, missing: false,
+    pct1: Number(entry.proporcion_jd), pct2: Number(entry.proporcion_pinki),
+  };
+}
+
+function arranqueIcon(row) {
+  const text = `${row.nombre || ''} ${row.subcategoria || ''}`.toLowerCase();
+  if (text.includes('alquiler')) return '🏠';
+  if (text.includes('expensa')) return '🏢';
+  if (text.includes('seguro')) return '🛡️';
+  if (text.includes('gas')) return '🔥';
+  if (text.includes('electric') || text.includes('epe') || text.includes('luz')) return '⚡';
+  if (text.includes('internet') || text.includes('wifi')) return '🌐';
+  if (text.includes('agua')) return '💧';
+  return '📌';
+}
+
+const ARRANQUE_MEDIO_ICON = { Transferencia: '🏦', Débito: '💳', Efectivo: '💵', Crédito: '💳' };
+
 // ── ESTADO ────────────────────────────────────────────────────────────────
 
 const DATA = {
-  gastos: [], ingresos: [], fijos: [], resumen: [], deudaPendiente: null,
+  gastos: [], ingresos: [], fijos: [], resumen: [], deudaPendiente: null, arrastres: [],
   loadErrors: {}, compras: null, comprasError: null, recetas: null, recetasError: null,
   inventario: [], tarjetaVencimientos: [],
 };
@@ -281,7 +368,23 @@ function adaptSummary(row) {
     proporcion_jd: jd, proporcion_pinki: pinki,
     debt_month: debtMonth, debt_pending_through_month: debtPending,
     debt_status: row.debt_status,
+    debt_carryovers: adaptCarryovers(row.debt_carryovers_pending),
   };
+}
+
+// Deuda arrastrada (compensación parcial de un Arranque de mes). Campo
+// opcional: un backend anterior no lo manda y queda como lista vacía.
+function adaptCarryovers(value) {
+  if (value === undefined) return [];
+  if (!Array.isArray(value)) throw new Error('La deuda arrastrada no es verificable.');
+  return value.map((row) => {
+    if (!row || !['JD', 'Pinki'].includes(row.deudor) || !['JD', 'Pinki'].includes(row.acreedor) ||
+        row.deudor === row.acreedor || typeof row.monto !== 'number' || !Number.isFinite(row.monto) ||
+        row.monto <= 0 || !validDate(row.fecha)) {
+      throw new Error('La deuda arrastrada no es verificable.');
+    }
+    return { id: row.id, fecha: row.fecha, deudor: row.deudor, acreedor: row.acreedor, monto: row.monto, nota: row.nota || '' };
+  });
 }
 
 function adaptCurrentDebt(value) {
@@ -325,7 +428,9 @@ async function loadLive() {
     resumen: months,
     tarjetaVencimientos: requireList(tarjetaVencimientos, 'vencimientos'),
   };
-  Object.assign(DATA, next, { loadErrors: {}, deudaPendiente: current.debt_pending_through_month });
+  Object.assign(DATA, next, {
+    loadErrors: {}, deudaPendiente: current.debt_pending_through_month, arrastres: current.debt_carryovers,
+  });
   liveMode = true;
   authState = 'authenticated';
   reloadFailed = false;
@@ -350,6 +455,7 @@ async function loadSnapshot() {
   DATA.fijos = f.status === 'fulfilled' ? f.value : [];
   DATA.resumen = r.status === 'fulfilled' ? r.value : [];
   DATA.deudaPendiente = d.status === 'fulfilled' ? d.value : null;
+  DATA.arrastres = [];
   // Sin equivalente de snapshot para inventario (tabla nueva, sin archivo
   // data/inventario.json): esta pestaña queda vacía y de solo lectura hasta
   // que vuelva la conexión autenticada (ver renderInventarioView).
@@ -1306,9 +1412,11 @@ function formMarkup(kind, row, categoriesCatalog) {
   }
   if (kind === 'expense-saldar-todas') {
     const rows = getDebtRows();
-    if (!rows.length) return '<p>No hay deudas pendientes para saldar.</p>';
+    const arrastres = DATA.arrastres || [];
+    if (!rows.length && !arrastres.length) return '<p>No hay deudas pendientes para saldar.</p>';
     const total = sum(rows, 'monto');
-    return `<p>Se van a marcar como saldados ${rows.length} gasto${rows.length === 1 ? '' : 's'} pendiente${rows.length === 1 ? '' : 's'}, por un total de ${fmtARSExact(total)}. Esto deja la deuda neta entre ${P1} y ${P2} en $0; no se puede deshacer desde el dashboard.</p>`;
+    const extra = arrastres.length ? ` y ${arrastres.length} deuda${arrastres.length === 1 ? '' : 's'} arrastrada${arrastres.length === 1 ? '' : 's'} (${fmtARSExact(sum(arrastres, 'monto'))})` : '';
+    return `<p>Se van a marcar como saldados ${rows.length} gasto${rows.length === 1 ? '' : 's'} pendiente${rows.length === 1 ? '' : 's'}, por un total de ${fmtARSExact(total)}${extra}. Esto deja la deuda neta entre ${P1} y ${P2} en $0; no se puede deshacer desde el dashboard.</p>`;
   }
   if (kind === 'income-delete') return `<p>Se dará de baja el ingreso de ${escapeHtml(row.persona)}: ${escapeHtml(row.descripcion_original || row.categoria)} · ${escapeHtml(row.fecha)} · ${fmtARSExact(row.monto)}.${row.categoria === 'Salario' ? ' Es un ingreso de Salario: esta baja puede cambiar la proporción del mes y las deudas.' : ''}</p>`;
   if (kind === 'fixed-delete') return `<p>La baja de ${escapeHtml(row.nombre)} crea una versión inactiva. El historial permanece.</p>${formField('fecha_baja', 'Fecha de baja', todayLocalISO(), 'date', 'required')}`;
@@ -1895,7 +2003,9 @@ function describeForm(kind, row, payload) {
   if (kind === 'expense-saldar-todas') {
     const rows = getDebtRows();
     const total = sum(rows, 'monto');
-    return `Saldar ${rows.length} gasto${rows.length === 1 ? '' : 's'} pendiente${rows.length === 1 ? '' : 's'} por un total de ${fmtARSExact(total)}. Deja la deuda neta entre ${P1} y ${P2} en $0.`;
+    const arrastres = DATA.arrastres || [];
+    const extra = arrastres.length ? `, más ${fmtARSExact(sum(arrastres, 'monto'))} de deuda arrastrada` : '';
+    return `Saldar ${rows.length} gasto${rows.length === 1 ? '' : 's'} pendiente${rows.length === 1 ? '' : 's'} por un total de ${fmtARSExact(total)}${extra}. Deja la deuda neta entre ${P1} y ${P2} en $0.`;
   }
   if (kind === 'expense-delete') return `Baja solo de la cuota ${cuotaLabel(row)} del gasto #${row.id}, ${fmtARSExact(row.monto)}. Otras cuotas no se borran.`;
   if (kind === 'fixed-delete') return `Baja de ${row.nombre} desde ${payload.fecha_baja}. Se crea una versión inactiva; el historial permanece.`;
@@ -3324,11 +3434,13 @@ function renderDeudaDetail() {
     return;
   }
   const rows = getDebtRows().sort((a, b) => (a.fecha || '').localeCompare(b.fecha || ''));
-  if (!rows.length) {
+  const arrastres = DATA.arrastres || [];
+  if (!rows.length && !arrastres.length) {
     inner.innerHTML = '<div class="empty-state">Sin deuda pendiente — todo saldado.</div>';
     return;
   }
   let debeP1 = 0, debeP2 = 0;
+  arrastres.forEach((a) => { if (a.deudor === P1) debeP1 += a.monto; else debeP2 += a.monto; });
   const rowsData = rows.map((r) => {
     const monto = Number(r.monto) || 0;
     const { pct1, pct2 } = getRowPct(r);
@@ -3347,7 +3459,7 @@ function renderDeudaDetail() {
     <div class="fijos-actions">
       <button type="button" class="fijos-secondary" data-write-action onclick="openForm('expense-saldar-todas')" ${canWrite ? '' : 'disabled'}>Saldar todas las deudas</button>
     </div>
-    <p class="td-muted" style="font-size:11px;margin:4px 0 10px">${rows.length} ítem${rows.length === 1 ? '' : 's'} sin saldar · neto ${saldoText}.
+    <p class="td-muted" style="font-size:11px;margin:4px 0 10px">${rows.length + arrastres.length} ítem${rows.length + arrastres.length === 1 ? '' : 's'} sin saldar · neto ${saldoText}.
       Incluye todo gasto pagado por ${P1} o ${P2} (nunca "Común"), sin importar el mes de origen — una deuda sigue vigente hasta que se salda explícitamente.
       ${canWrite ? '' : ' Saldar requiere conexión en vivo; en modo snapshot el detalle es de solo lectura.'}</p>
     <table>
@@ -3370,6 +3482,18 @@ function renderDeudaDetail() {
           <td class="td-amount">${fmtARS(montoP1)}</td>
           <td class="td-amount">${fmtARS(montoP2)}</td>
           <td style="text-align:center"><button type="button" class="fijos-secondary table-action" data-write-action data-id="${escapeHtml(canonicalId(r.id))}" onclick="openForm('expense-saldar', this.dataset.id)" aria-label="Saldar gasto ${escapeHtml(r.descripcion_original || r.categoria)} del ${escapeHtml(r.fecha)}" ${canWrite ? '' : 'disabled'}>Saldar</button></td>
+        </tr>`).join('')}
+        ${arrastres.map((a) => `<tr class="debt-carryover">
+          <td class="td-muted">${escapeHtml(a.fecha)}</td>
+          <td>⏩ Deuda arrastrada (${escapeHtml(a.deudor)} → ${escapeHtml(a.acreedor)})
+            <br><span class="td-muted" style="font-size:11px">${escapeHtml(a.nota || 'resto de una compensación parcial')}</span>
+          </td>
+          <td class="td-amount">${fmtARS(a.monto)}</td>
+          <td class="td-muted" style="text-align:right">—</td>
+          <td class="td-muted" style="text-align:right">—</td>
+          <td class="td-amount">${a.deudor === P1 ? fmtARS(a.monto) : fmtARS(0)}</td>
+          <td class="td-amount">${a.deudor === P2 ? fmtARS(a.monto) : fmtARS(0)}</td>
+          <td class="td-muted" style="text-align:center;font-size:11px">con "Saldar todas"</td>
         </tr>`).join('')}
       </tbody>
       <tfoot><tr>
@@ -5050,6 +5174,7 @@ function renderInventarioView() {
 // verdad contable. Donde falta una fuente de datos, se deja constancia en
 // vez de mostrar $0 (que se leería como "no hay gasto/deuda").
 function printGastosResumen() {
+  clearArranquePrintMode();
   renderPrintSummary();
   window.print();
 }
@@ -5159,6 +5284,362 @@ function renderPrintSummary() {
   }
 
   el.innerHTML = html;
+}
+
+// ── ARRANQUE DE MES (vista + PDF) ──────────────────────────────────────────
+// Independiente del período y del filtro de persona de la pantalla: siempre
+// es un mes calendario (anterior, actual o próximo) con su deuda pendiente
+// hasta fin de ese mes (misma cifra que la card de deuda). El PDF sale de
+// window.print sobre #arranque-print (1 hoja A4, a color). Generar no escribe
+// nada; "marcar deuda saldada" es una acción aparte, con confirmación.
+const arranqueState = {
+  month: null, report: null, loading: false, error: null,
+  confirming: false, saldada: null, saldarError: null, generatedAt: null,
+};
+
+function arranqueMonthOptions() {
+  const current = thisMonth();
+  const shift = (ym, delta) => {
+    const [y, m] = ym.split('-').map(Number);
+    const d = new Date(y, m - 1 + delta, 1);
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
+  };
+  return [shift(current, -1), current, shift(current, 1)];
+}
+
+function buildArranqueReport(month, debt, carryovers = []) {
+  const rows = fijosVigentes(DATA.fijos, fijosLastDay(month));
+  const items = rows.filter(isArranqueFijo).map((row) => {
+    const { pct1, pct2 } = fixedAllocation(row, month);
+    return {
+      id: fixedGroupId(row), nombre: row.nombre, monto: Number(row.monto_mensual) || 0,
+      medio_pago: row.medio_pago, subcategoria: row.subcategoria, periodicidad: row.periodicidad,
+      tipo_proporcion: String(row.tipo_proporcion || '').toLowerCase(), pct1, pct2,
+    };
+  });
+  const result = computeArranqueMes(items, debt);
+  const excluidosCredito = rows.filter((row) => row.responsable === 'Común' && !isArranqueFijo(row));
+  const personales = rows.filter((row) => row.responsable !== 'Común');
+  const proportion = arranqueProportionInfo(month);
+  const usesDynamic = items.some((item) => item.tipo_proporcion !== '50/50' && item.tipo_proporcion !== 'custom');
+  return { month, ...result, excluidosCredito, personales, proportion, usesDynamic, carryovers };
+}
+
+async function fetchArranqueDebt(month) {
+  const summary = adaptSummary(await fetchJSON(`/api/summary?month=${encodeURIComponent(month)}`));
+  if (summary.mes !== month) throw new Error('El resumen no coincide con el mes pedido.');
+  return { debt: summary.debt_pending_through_month, carryovers: summary.debt_carryovers };
+}
+
+let arranqueReturnFocus = null;
+
+function openArranque(month = thisMonth()) {
+  arranqueReturnFocus = document.activeElement;
+  document.getElementById('arranque-modal').hidden = false;
+  document.body.classList.add('arranque-open');
+  document.getElementById('arranque-title').focus();
+  generateArranque(month);
+}
+
+function closeArranque() {
+  if (writePending) return;
+  if (document.getElementById('arranque-modal').hidden) return;
+  document.getElementById('arranque-modal').hidden = true;
+  document.body.classList.remove('arranque-open');
+  arranqueState.confirming = false;
+  clearArranquePrintMode();
+  if (arranqueReturnFocus && typeof arranqueReturnFocus.focus === 'function') arranqueReturnFocus.focus();
+}
+
+document.addEventListener('keydown', (event) => {
+  if (event.key === 'Escape' && !document.getElementById('arranque-modal')?.hidden) closeArranque();
+});
+
+async function generateArranque(month) {
+  if (writePending || reloadPending) return;
+  Object.assign(arranqueState, {
+    month, report: null, loading: true, error: null, confirming: false,
+    saldada: null, saldarError: null,
+  });
+  renderArranque();
+  try {
+    if (!liveMode) throw new Error('snapshot');
+    // Fijos y proporciones frescos (otro dispositivo pudo cambiarlos).
+    reloadPending = true;
+    try { await loadLive(); } finally { reloadPending = false; }
+    if (DATA.loadErrors.fijos) throw new Error('fijos');
+    const { debt, carryovers } = await fetchArranqueDebt(month);
+    if (arranqueState.month !== month) return;
+    arranqueState.report = buildArranqueReport(month, debt, carryovers);
+    arranqueState.generatedAt = new Date();
+  } catch (error) {
+    if (error.status === 401) { authState = 'unavailable'; liveMode = false; updateAvailability(); }
+    if (arranqueState.month !== month) return;
+    arranqueState.error = error.message === 'snapshot'
+      ? 'Estás en modo snapshot (sin conexión en vivo). No generamos el arranque para no darte números viejos: iniciá sesión y volvé a intentar.'
+      : 'No pudimos traer los datos en vivo, así que no generamos el arranque para no darte números viejos. Probá de nuevo en un rato.';
+  } finally {
+    if (arranqueState.month === month) {
+      arranqueState.loading = false;
+      renderArranque();
+    }
+  }
+}
+
+const fmtPesos = (n) => '$ ' + new Intl.NumberFormat('es-AR', { maximumFractionDigits: 0 }).format(Math.round(Number(n) || 0));
+const fmtPct = (n) => new Intl.NumberFormat('es-AR', { minimumFractionDigits: 1, maximumFractionDigits: 1 }).format(Number(n) || 0) + '%';
+const arranqueMesCorto = (ym) => `${MESES_LARGO[Number(ym.slice(5, 7)) - 1]} ${ym.slice(0, 4)}`;
+
+function arranquePersonCard(name, report) {
+  const cls = name === P1 ? 'jd' : 'pinki';
+  const { deuda } = report;
+  const amount = report.pone[name];
+  let calc = 'su parte según los sueldos';
+  if (deuda.compensado > 0 && name === deuda.deudor) calc = `= ${fmtPesos(report.parte[name])} + ${fmtPesos(deuda.compensado)} de deuda`;
+  if (deuda.compensado > 0 && name === deuda.acreedor) calc = `= ${fmtPesos(report.parte[name])} − ${fmtPesos(deuda.compensado)} de deuda`;
+  return `<div class="am-card ${cls}">
+    <div class="am-who"><span class="am-avatar">${escapeHtml(name === P1 ? 'JD' : 'P')}</span>${escapeHtml(name)}</div>
+    <div class="am-verb">pone</div>
+    <div class="am-amount">${fmtPesos(amount)}</div>
+    ${amount === 0 && report.total > 0 ? '<div class="am-badge">no pone nada este mes 🎉</div>' : ''}
+    <div class="am-calc">${escapeHtml(calc)}</div>
+  </div>`;
+}
+
+function arranqueBridge(report) {
+  const { deuda } = report;
+  if (deuda.monto <= 0) {
+    return '<section class="am-bridge am-bridge-clear">🤝 <strong>Están a mano:</strong> no hay deuda pendiente para compensar.</section>';
+  }
+  const from = deuda.deudor === P1 ? 'jd' : 'pinki';
+  const to = deuda.acreedor === P1 ? 'jd' : 'pinki';
+  const text = deuda.remanente > 0
+    ? `${escapeHtml(deuda.deudor)} le debe ${fmtPesos(deuda.monto)} a ${escapeHtml(deuda.acreedor)}. Alcanza para cubrir toda la parte de ${escapeHtml(deuda.acreedor)} (${fmtPesos(deuda.compensado)}), así que ${escapeHtml(deuda.deudor)} paga todos los fijos.`
+    : `${escapeHtml(deuda.deudor)} le debe ${fmtPesos(deuda.monto)} a ${escapeHtml(deuda.acreedor)}: en vez de transferírselo, lo pone de más en los fijos y ${escapeHtml(deuda.acreedor)} pone eso de menos. ${arranqueState.saldada && arranqueState.report === report
+      ? 'La deuda ya quedó saldada ✅'
+      : 'Cuando pongan la plata, marquen la deuda como saldada en LIFE para que no se descuente de nuevo el mes que viene.'}`;
+  return `<section class="am-bridge">
+    <div class="am-flow">
+      <span class="am-node ${from}">${escapeHtml(deuda.deudor)}</span>
+      <span class="am-arrow ${from}-to-${to}"><span class="am-arrow-pill">⚖️ ${fmtPesos(deuda.compensado)}</span></span>
+      <span class="am-node ${to}">${escapeHtml(deuda.acreedor)}</span>
+    </div>
+    <p>${text}</p>
+    ${deuda.remanente > 0 ? `<div class="am-stamp">Queda deuda pendiente: ${fmtPesos(deuda.remanente)} (${escapeHtml(deuda.deudor)} → ${escapeHtml(deuda.acreedor)})</div>
+    <p class="am-warn">${arranqueState.saldada && arranqueState.report === report
+      ? `Los ${fmtPesos(deuda.remanente)} quedaron anotados como deuda arrastrada para el mes que viene.`
+      : `Al marcar la deuda como saldada, LIFE deja anotados los ${fmtPesos(deuda.remanente)} que faltan como deuda arrastrada para el mes que viene.`}</p>` : ''}
+  </section>`;
+}
+
+function arranqueSheetHtml(report, generatedAt) {
+  const { proportion } = report;
+  const mesTitulo = mesLabel(report.month);
+  const generado = generatedAt ? generatedAt.toLocaleString('es-AR', { dateStyle: 'short', timeStyle: 'short' }) : '';
+  const notes = [];
+  if (proportion.missing && report.usesDynamic) {
+    notes.push('⚠️ No hay ningún mes con los dos sueldos cargados: los fijos con reparto dinámico se repartieron 50/50. Cargá los sueldos en Ingresos y volvé a generar.');
+  } else if (proportion.fallback && report.usesDynamic) {
+    notes.push(`⏳ Usamos la proporción de ${arranqueMesCorto(proportion.mes)} porque ${arranqueMesCorto(report.month)} todavía no tiene los dos sueldos cargados. Cuando estén, volvé a generar.`);
+  }
+  if (report.carryovers?.length && report.deuda.monto > 0) {
+    notes.push(`⏩ La deuda incluye ${report.carryovers.map((a) => `${fmtPesos(a.monto)} arrastrados del ${escapeHtml(a.fecha.split('-').reverse().join('/'))} (${escapeHtml(a.deudor)} → ${escapeHtml(a.acreedor)})`).join(' y ')}.`);
+  }
+  if (report.invalid.length) {
+    notes.push(`⚠️ Sin reparto válido, no se sumaron: ${report.invalid.map((item) => `${escapeHtml(item.nombre)} (${fmtPesos(item.total)})`).join(', ')}. Revisalos en Fijos.`);
+  }
+  const bar = proportion.missing ? '' : `
+    <section class="am-block am-prop">
+      <div class="am-block-title">Proporción por sueldos · ${escapeHtml(arranqueMesCorto(proportion.mes))}</div>
+      <div class="am-bar${proportion.fallback ? ' provisional' : ''}">
+        <span class="jd" style="width:${proportion.pct1}%">${escapeHtml(P1)} ${fmtPct(proportion.pct1)}</span>
+        <span class="pinki" style="width:${proportion.pct2}%">${escapeHtml(P2)} ${fmtPct(proportion.pct2)}</span>
+      </div>
+    </section>`;
+  const repartoLabel = (line) => line.tipo_proporcion === '50/50' ? ' · 50/50'
+    : line.tipo_proporcion === 'custom' ? ` · ${fmtPct(line.pct1)} / ${fmtPct(line.pct2)}` : '';
+  const table = report.lines.length ? `
+    <section class="am-block">
+      <div class="am-block-title">🧾 Qué se paga</div>
+      <table class="am-table">
+        <thead><tr><th>Fijo</th><th class="medio">Medio</th><th class="num">Total</th><th class="num jd">${escapeHtml(P1)}</th><th class="num pinki">${escapeHtml(P2)}</th></tr></thead>
+        <tbody>${report.lines.map((line) => `<tr>
+          <td><span class="am-ico">${arranqueIcon(line)}</span>${escapeHtml(line.nombre)}<span class="am-muted">${escapeHtml(repartoLabel(line))}${line.periodicidad === 'bimestral' ? ' · bimestral, mitad por mes' : ''}</span><span class="am-medio-inline">${ARRANQUE_MEDIO_ICON[line.medio_pago] || ''} ${escapeHtml(line.medio_pago)}</span></td>
+          <td class="medio"><span class="am-chip-medio">${ARRANQUE_MEDIO_ICON[line.medio_pago] || ''} ${escapeHtml(line.medio_pago)}</span></td>
+          <td class="num">${fmtPesos(line.total)}</td>
+          <td class="num jd">${fmtPesos(line.jd)}</td>
+          <td class="num pinki">${fmtPesos(line.pinki)}</td>
+        </tr>`).join('')}</tbody>
+        <tfoot><tr><td>Total fijos</td><td class="medio"></td><td class="num">${fmtPesos(report.total)}</td><td class="num jd">${fmtPesos(report.parte[P1])}</td><td class="num pinki">${fmtPesos(report.parte[P2])}</td></tr></tfoot>
+      </table>
+    </section>` : '';
+  const out = [];
+  if (report.excluidosCredito.length) {
+    out.push(`<p><strong>💳 Comunes que no se pagan a principio de mes</strong> (crédito u otro medio; se reparten con el resumen de la tarjeta): ${report.excluidosCredito.map((row) => `${escapeHtml(row.nombre)} ${fmtPesos(row.monto_mensual)}`).join(' · ')}</p>`);
+  }
+  if (report.personales.length) {
+    out.push(`<p><strong>👤 Personales</strong> (cada uno los paga por su cuenta): ${report.personales.map((row) => `${escapeHtml(row.nombre)} (${escapeHtml(row.responsable || '—')})`).join(' · ')}</p>`);
+  }
+  const hero = report.lines.length ? `
+    <section class="am-hero">
+      ${arranquePersonCard(P1, report)}
+      <div class="am-total"><span>Total</span><strong>${fmtPesos(report.total)}</strong></div>
+      ${arranquePersonCard(P2, report)}
+    </section>` : `
+    <section class="am-empty">🌾 Este mes no hay fijos comunes para pagar a principio de mes.</section>`;
+  const saldada = arranqueState.saldada && arranqueState.report === report
+    ? `<p class="am-saldada">✅ Deuda marcada como saldada el ${escapeHtml(arranqueState.saldada.at)} (${arranqueState.saldada.count} movimiento${arranqueState.saldada.count === 1 ? '' : 's'}).</p>` : '';
+  return `<article class="am">
+    <header class="am-head">
+      <div>
+        <p class="am-eyebrow">LIFE · Arranque de mes</p>
+        <h1>${escapeHtml(mesTitulo)} <span aria-hidden="true">🌅</span></h1>
+        <p class="am-sub">Lo que pone cada uno para los fijos comunes de principio de mes</p>
+      </div>
+      ${generado ? `<span class="am-gen">generado ${escapeHtml(generado)}</span>` : ''}
+    </header>
+    ${notes.map((note) => `<p class="am-note">${note}</p>`).join('')}
+    ${hero}
+    ${report.lines.length ? bar : ''}
+    ${report.lines.length || report.deuda.monto > 0 ? arranqueBridge(report) : ''}
+    ${table}
+    ${out.length ? `<section class="am-out"><div class="am-block-title">No entran acá</div>${out.join('')}</section>` : ''}
+    ${saldada}
+    <footer class="am-foot">Solo fijos comunes que se pagan por transferencia, débito o efectivo · deuda pendiente hasta fin de ${escapeHtml(arranqueMesCorto(report.month))} · montos redondeados a pesos.</footer>
+  </article>`;
+}
+
+function arranqueCanSaldar(report) {
+  return liveMode && !writePending && !reloadPending && !reloadFailed && !!report
+    && report.deuda.monto > 0 && report.deuda.compensado > 0 && report.lines.length > 0
+    && !arranqueState.saldada;
+}
+
+function renderArranque() {
+  const months = arranqueMonthOptions();
+  const { report } = arranqueState;
+  document.getElementById('arranque-months').innerHTML = months.map((month) => {
+    const active = month === arranqueState.month;
+    const label = month === thisMonth() ? `${capitalize(arranqueMesCorto(month))} (este mes)` : capitalize(arranqueMesCorto(month));
+    const busy = writePending || reloadPending || arranqueState.loading;
+    return `<button type="button" class="fijos-mode${active ? ' active' : ''}" aria-pressed="${active}" onclick="generateArranque('${month}')" ${busy ? 'disabled' : ''}>${escapeHtml(label)}</button>`;
+  }).join('');
+  const preview = document.getElementById('arranque-preview');
+  const printEl = document.getElementById('arranque-print');
+  if (arranqueState.loading) {
+    preview.innerHTML = '<p class="am-loading">Calculando el arranque…</p>';
+    printEl.innerHTML = '';
+  } else if (arranqueState.error) {
+    preview.innerHTML = `<p class="am-error">${escapeHtml(arranqueState.error)}</p>`;
+    printEl.innerHTML = '';
+  } else if (report) {
+    const html = arranqueSheetHtml(report, arranqueState.generatedAt);
+    preview.innerHTML = html;
+    printEl.innerHTML = html;
+  }
+  document.getElementById('arranque-pdf').disabled = !report || arranqueState.loading;
+  const saldarBox = document.getElementById('arranque-saldar');
+  saldarBox.innerHTML = arranqueSaldarHtml(report);
+}
+
+function arranqueSaldarHtml(report) {
+  if (!report || arranqueState.loading) return '';
+  const { deuda } = report;
+  if (arranqueState.saldada) return '';
+  if (deuda.monto <= 0) return '';
+  const error = arranqueState.saldarError ? `<p class="am-error" role="alert">${escapeHtml(arranqueState.saldarError)}</p>` : '';
+  if (!liveMode) return '<p class="am-hint">Para marcar la deuda como saldada hace falta la conexión en vivo.</p>';
+  if (arranqueState.confirming) {
+    return `<div class="am-confirm" role="group" aria-label="Confirmar saldado">
+      <p>${deuda.remanente > 0
+        ? `Se salda la deuda de <strong>${fmtPesos(deuda.monto)}</strong> (${escapeHtml(deuda.deudor)} → ${escapeHtml(deuda.acreedor)}) generada hasta fin de ${escapeHtml(arranqueMesCorto(report.month))}: ${fmtPesos(deuda.compensado)} quedan compensados en este arranque y los <strong>${fmtPesos(deuda.remanente)}</strong> que faltan quedan anotados como deuda arrastrada (no es un gasto; se descuenta el mes que viene).`
+        : `Se marca saldada la deuda de <strong>${fmtPesos(deuda.monto)}</strong> (${escapeHtml(deuda.deudor)} → ${escapeHtml(deuda.acreedor)}) generada hasta fin de ${escapeHtml(arranqueMesCorto(report.month))}. El mes que viene no se vuelve a descontar.`} No se puede deshacer desde el dashboard.</p>
+      <button type="button" class="btn-print" onclick="confirmArranqueSaldar()" ${arranqueCanSaldar(report) ? '' : 'disabled'}>Confirmar saldado</button>
+      <button type="button" class="fijos-secondary" onclick="arranqueState.confirming=false; renderArranque()">Cancelar</button>
+      ${error}
+    </div>`;
+  }
+  return `<button type="button" class="fijos-secondary am-saldar-btn" onclick="arranqueState.confirming=true; arranqueState.saldarError=null; renderArranque()" ${arranqueCanSaldar(report) ? '' : 'disabled'}>✅ Ya pusimos la plata → marcar deuda saldada</button>${error}`;
+}
+
+async function confirmArranqueSaldar() {
+  const report = arranqueState.report;
+  if (!arranqueCanSaldar(report)) return;
+  writePending = true;
+  arranqueState.saldarError = null;
+  updateAvailability();
+  renderArranque();
+  let committed = false;
+  try {
+    // El backend recalcula la deuda dentro de la transacción y devuelve 409
+    // si no coincide con la que muestra este reporte (no salda nada).
+    const query = new URLSearchParams({
+      hasta_mes: report.month, esperado_deudor: report.deuda.deudor, esperado_monto: String(report.deuda.monto),
+    });
+    if (report.deuda.remanente > 0) query.set('arrastre_monto', String(report.deuda.remanente));
+    const response = await fetch(`/api/expenses/saldar-todas?${query}`, { method: 'POST', credentials: 'same-origin' });
+    let result = null;
+    try { result = await response.json(); } catch { result = null; }
+    if (response.status === 401) { authState = 'unavailable'; liveMode = false; }
+    if (!response.ok) {
+      arranqueState.saldarError = response.status === 409
+        ? `No se saldó: ${result?.error || 'la deuda cambió.'}`
+        : `No se saldó: HTTP ${response.status}${result?.error ? ` · ${result.error}` : ''}`;
+      return;
+    }
+    committed = true;
+    if (arranqueState.report === report) {
+      arranqueState.saldada = verifiedWriteEnvelope('expense-saldar-todas', null, result)
+        ? { count: result.count + (Number(result.carryovers_settled) || 0), at: new Date().toLocaleDateString('es-AR') }
+        : { count: '?', at: new Date().toLocaleDateString('es-AR') };
+      arranqueState.confirming = false;
+    }
+  } catch (error) {
+    arranqueState.saldarError = `No se pudo confirmar el saldado (${error.message}). Revisá la card de deuda antes de reintentar.`;
+  } finally {
+    writePending = false;
+    if (committed) {
+      reloadPending = true;
+      updateAvailability();
+      try { await loadLive(); } catch (error) {
+        if (error.status === 401) { authState = 'unavailable'; liveMode = false; }
+        reloadFailed = true;
+        showWriteNotice('Deuda saldada, pero no se pudo actualizar el panel. Reintentá sólo la lectura.', true);
+      } finally { reloadPending = false; }
+    }
+    updateAvailability();
+    renderArranque();
+  }
+}
+
+// @page sin márgenes sólo mientras se imprime el arranque: el resumen viejo
+// conserva los márgenes por defecto del navegador.
+function printArranque() {
+  if (!arranqueState.report) return;
+  clearArranquePrintMode();
+  renderArranque();
+  const style = document.createElement('style');
+  style.id = 'arranque-page-style';
+  style.textContent = '@page { size: A4; margin: 0; }';
+  document.head.appendChild(style);
+  document.body.classList.add('printing-arranque');
+  const previousTitle = document.title;
+  document.title = `Arranque ${arranqueState.report.month}`;
+  const cleanup = () => {
+    clearArranquePrintMode();
+    document.title = previousTitle;
+    window.removeEventListener('afterprint', cleanup);
+  };
+  window.addEventListener('afterprint', cleanup);
+  // Sin timeout de limpieza: en Safari iOS print() no bloquea y sacar la
+  // clase antes de tiempo arruinaría el PDF. La clase sólo actúa en @media
+  // print; si afterprint no llega, closeArranque/printGastosResumen limpian.
+  window.print();
+}
+
+function clearArranquePrintMode() {
+  document.body.classList.remove('printing-arranque');
+  document.getElementById('arranque-page-style')?.remove();
 }
 
 document.querySelector('.view-tabs').addEventListener('keydown', (event) => {

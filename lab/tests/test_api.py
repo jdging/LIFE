@@ -232,6 +232,58 @@ class ApiTest(WsgiApiTestCase):
         self.assertEqual(status, 405)
         self.assertEqual(headers["Allow"], "POST")
 
+    def test_saldar_todas_expenses_hasta_mes(self):
+        dic_id = self.request("POST", "/api/expenses", self.expense(fecha="2026-12-05", monto=100, pagado_por="JD"))[1]["expenses"][0]["id"]
+        ene_id = self.request("POST", "/api/expenses", self.expense(fecha="2027-01-05", monto=40, pagado_por="Pinki"))[1]["expenses"][0]["id"]
+        for bad in ("2026-13", "x", "2026-1"):
+            status, _, _ = self.request("POST", f"/api/expenses/saldar-todas?hasta_mes={bad}")
+            self.assertEqual(status, 400, bad)
+        status, _, _ = self.request("POST", "/api/expenses/saldar-todas?hasta=2026-12")
+        self.assertEqual(status, 400)
+        status, body, _ = self.request("POST", "/api/expenses/saldar-todas?hasta_mes=2026-12")
+        self.assertEqual(status, 200)
+        self.assertEqual([row["id"] for row in body["expenses"]], [dic_id])
+        saldados = {row["id"]: row["saldado"] for row in self.request("GET", "/api/expenses")[1]["expenses"]}
+        self.assertIsNotNone(saldados[dic_id])
+        self.assertIsNone(saldados[ene_id])
+
+    def test_saldar_todas_expenses_esperado(self):
+        # Reparto default 50/50 (sin sueldos): JD paga 100 → Pinki debe 50.
+        gasto_id = self.request("POST", "/api/expenses", self.expense(fecha="2026-12-05", monto=100, pagado_por="JD"))[1]["expenses"][0]["id"]
+        for query in ("esperado_deudor=Pinki", "esperado_monto=50", "esperado_deudor=X&esperado_monto=50",
+                      "esperado_deudor=Pinki&esperado_monto=0", "esperado_deudor=Pinki&esperado_monto=5.5"):
+            status, _, _ = self.request("POST", f"/api/expenses/saldar-todas?hasta_mes=2026-12&{query}")
+            self.assertEqual(status, 400, query)
+        status, body, _ = self.request("POST", "/api/expenses/saldar-todas?hasta_mes=2026-12&esperado_deudor=JD&esperado_monto=50")
+        self.assertEqual(status, 409, body)
+        status, body, _ = self.request("POST", "/api/expenses/saldar-todas?hasta_mes=2026-12&esperado_deudor=Pinki&esperado_monto=49")
+        self.assertEqual(status, 409, body)
+        saldados = {row["id"]: row["saldado"] for row in self.request("GET", "/api/expenses")[1]["expenses"]}
+        self.assertIsNone(saldados[gasto_id], "un 409 no salda nada")
+        status, body, _ = self.request("POST", "/api/expenses/saldar-todas?hasta_mes=2026-12&esperado_deudor=Pinki&esperado_monto=50")
+        self.assertEqual(status, 200, body)
+        self.assertEqual([row["id"] for row in body["expenses"]], [gasto_id])
+
+    def test_saldar_todas_expenses_arrastre_y_summary(self):
+        self.request("POST", "/api/expenses", self.expense(fecha="2026-12-05", monto=100, pagado_por="JD"))
+        base = "/api/expenses/saldar-todas?hasta_mes=2026-12&esperado_deudor=Pinki&esperado_monto=50"
+        for bad in ("&arrastre_monto=50", "&arrastre_monto=0", "&arrastre_monto=1.5"):
+            self.assertEqual(self.request("POST", base + bad)[0], 400, bad)
+        self.assertEqual(self.request("POST", "/api/expenses/saldar-todas?arrastre_monto=5")[0], 400)
+        status, body, _ = self.request("POST", base + "&arrastre_monto=20")
+        self.assertEqual(status, 200, body)
+        self.assertEqual(body["carryover"]["monto"], 20)
+        self.assertEqual(body["carryover"]["deudor"], "Pinki")
+        status, summary, _ = self.request("GET", "/api/summary?month=2026-12")
+        self.assertEqual(status, 200)
+        self.assertEqual(summary["debt_pending_through_month"], {"deudor": "Pinki", "acreedor": "JD", "monto": 20.0})
+        self.assertEqual([row["monto"] for row in summary["debt_carryovers_pending"]], [20.0])
+        self.assertEqual(summary["expenses_total"], 100.0, "el arrastre no es un gasto")
+        status, body, _ = self.request("POST", "/api/expenses/saldar-todas")
+        self.assertEqual((status, body["count"], body["carryovers_settled"]), (200, 0, 1))
+        status, summary, _ = self.request("GET", "/api/summary?month=2026-12")
+        self.assertEqual(summary["debt_carryovers_pending"], [])
+
     def test_saldar_todas_expenses_excluye_gastos_100_por_ciento_propios(self):
         """Brief t_38a7253f fix4, hallazgo 1 del revisor independiente: mismo
         universo que `getDebtRows()` del dashboard -- un gasto pagado 100%
