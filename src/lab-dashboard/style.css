@@ -418,7 +418,8 @@ button.card:active {
    .credito-tarjeta-header, sólo agrega layout propio. */
 .credito-vencimientos {
   padding: 10px 14px;
-  border-bottom: 1px solid var(--line-soft, rgba(255, 255, 255, 0.08));
+  border-top: 1px solid var(--line);
+  margin-top: 12px;
 }
 .credito-vencimientos-list {
   list-style: none;
@@ -449,6 +450,85 @@ button.card:active {
   color: var(--ink-soft);
   font-size: 12px;
 }
+/* Rediseño cierres 2026-12-03: resumen protagonista + gestión plegada. */
+.credito-vencimientos > summary,
+.credito-fijos > summary {
+  cursor: pointer;
+  font-family: 'Fraunces', serif;
+  font-style: italic;
+  font-size: 15px;
+  color: var(--ink);
+  padding: 10px 0;
+  min-height: 44px;
+  display: flex;
+  align-items: center;
+}
+.credito-fijos { padding: 0 14px; }
+.credito-fijos > summary { font-size: 13px; color: var(--ink-soft); }
+.credito-vencimientos-list li { padding: 8px 0; border-bottom: 1px solid var(--line); }
+.credito-vencimientos-list li:last-child { border-bottom: 0; }
+.credito-cierre-edit {
+  display: block !important;
+  background: var(--paper-raised);
+  border-radius: 12px;
+  padding: 4px 10px 10px !important;
+}
+.credito-cierre-edit .super-form { margin: 6px 0; }
+.credito-preview { grid-column: 1 / -1; margin: 0; }
+.credito-chip { grid-column: 1 / -1; justify-self: start; border: 1px solid var(--line); cursor: pointer; min-height: 32px; }
+.credito-link-borrar, .credito-link {
+  background: none; border: 0; padding: 6px 0; cursor: pointer;
+  font: inherit; font-size: 12.5px; text-decoration: underline;
+}
+.credito-link-borrar { color: var(--danger); }
+.credito-link { color: var(--green-deep); }
+.credito-borrar-confirm { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.credito-borrar-confirm p { flex-basis: 100%; margin: 0; font-size: 13px; }
+.credito-ciclo-nav {
+  display: grid;
+  grid-template-columns: 44px minmax(0, 1fr) 44px;
+  gap: 8px;
+  align-items: center;
+  padding: 8px 8px 0;
+}
+.credito-ciclo-nav button { min-height: 44px; padding: 0; font-size: 20px; }
+.credito-ciclo-nav select {
+  width: 100%; min-height: 44px; padding: 6px 10px; text-align: center;
+  border: 1px solid var(--line); border-radius: 999px;
+  background: var(--paper-raised); color: var(--ink);
+  font-family: 'Fraunces', serif; font-style: italic; font-size: 15px;
+}
+.credito-hero {
+  background: var(--paper-raised);
+  border-radius: var(--radius);
+  box-shadow: var(--shadow);
+  margin: 8px;
+  padding: 14px;
+  text-align: center;
+}
+.credito-hero-title { font-family: 'Fraunces', serif; font-style: italic; font-size: 18px; }
+.credito-hero-range { font-size: 14px; font-weight: 600; margin-top: 2px; }
+.credito-hero-status { font-size: 12.5px; color: var(--ink-soft); margin-top: 2px; }
+.credito-hero-total { font-family: 'Fraunces', serif; font-style: italic; font-weight: 600; font-size: 28px; margin: 8px 0 2px; }
+.credito-aviso {
+  margin: 8px; padding: 10px 12px; border-radius: 12px;
+  background: rgba(209, 161, 63, 0.18); font-size: 13px;
+  display: flex; flex-wrap: wrap; gap: 8px; align-items: center;
+}
+.credito-cargos { list-style: none; margin: 0; padding: 0 14px; }
+.credito-cargos li {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  gap: 2px 10px;
+  align-items: baseline;
+  padding: 9px 0;
+  border-bottom: 1px solid var(--line);
+  font-size: 13.5px;
+}
+.credito-cargo-fecha { color: var(--ink-faint); font-size: 12px; }
+.credito-cargo-desc { min-width: 0; overflow-wrap: anywhere; }
+.credito-cargo-desc small { display: block; color: var(--ink-faint); font-size: 11.5px; }
+.credito-cargo-monto { text-align: right; white-space: nowrap; }
 .credito-vencimientos-empty {
   margin: 6px 0 10px;
   padding: 10px 12px;
@@ -465,7 +545,7 @@ button.card:active {
   margin-bottom: 0 !important;
 }
 .credito-ciclo + .credito-ciclo {
-  border-top: 1px solid var(--line-soft, rgba(255, 255, 255, 0.08));
+  border-top: 1px solid var(--line);
 }
 
 /* ---- Panels genéricos ---- */
@@ -1649,3 +1729,18 @@ footer {
 .super-events p { margin: 3px 0; }
 @media (max-width: 800px) { .super-item { grid-template-columns: minmax(0, 1fr) minmax(135px, 180px); } .super-item-actions { grid-column: 1 / -1; max-width: none; } }
 @media (max-width: 440px) { .super-item { grid-template-columns: minmax(0,1fr); } .super-item-actions { grid-column: 1; } .super-stock-control { max-width: 220px; } }
+
+/* Cierres de tarjeta (2026-12-03): .super-form button pisaría el verde de
+   .btn-print y el estilo pill; se restituyen dentro del panel de cierres. */
+.credito-vencimientos .super-form .btn-print { background: var(--green-deep); color: var(--paper-raised); border-color: var(--green-deep); border-radius: 999px; padding: 8px 18px; min-height: 44px; font-weight: 600; }
+.credito-vencimientos .super-form .fijos-secondary { border-radius: 999px; min-height: 44px; padding: 8px 16px; }
+.credito-vencimientos .super-form .credito-chip { border-radius: 999px; padding: 6px 12px; font: inherit; font-size: 12px; background: var(--paper-deep); text-align: left; }
+.credito-vencimientos .super-form-actions { grid-column: 1 / -1; }
+.credito-vencimientos > summary::before { content: '▸'; margin-right: 8px; font-style: normal; color: var(--ink-soft); }
+.credito-vencimientos[open] > summary::before { content: '▾'; }
+.credito-fijos > summary::before { content: '▸'; margin-right: 6px; font-style: normal; }
+.credito-fijos[open] > summary::before { content: '▾'; }
+.credito-vencimientos > summary::-webkit-details-marker, .credito-fijos > summary::-webkit-details-marker { display: none; }
+.credito-vencimientos > summary { list-style: none; }
+.credito-fijos > summary { list-style: none; }
+.credito-hero-pago { font-size: 12.5px; color: var(--ink-soft); }

@@ -152,3 +152,53 @@ def test_incomplete_migration_adds_missing_payment_column_idempotently():
     assert row["vencimiento_pago"] is None
     db.set_tarjeta_vencimiento(connection, "2026-11", "2026-11-24")
     connection.close()
+
+
+# --- Edición por id (mejora Juan 2026-12-03: "no tiene la opción de editarlo")
+
+def _juan(conn):
+    a = db.set_tarjeta_vencimiento(conn, "2026-10", "2026-10-22")
+    b = db.set_tarjeta_vencimiento(conn, "2026-11", "2026-11-19", "2026-12-02")
+    c = db.set_tarjeta_vencimiento(conn, "2026-12", "2026-12-23")
+    return a, b, c
+
+
+def test_update_agrega_pago_sin_tocar_cierre(conn):
+    _, _, c = _juan(conn)
+    fila = db.update_tarjeta_vencimiento(conn, c["id"], vencimiento_pago="2027-01-05")
+    assert (fila["cierre"], fila["vencimiento_pago"], fila["mes"]) == ("2026-12-23", "2027-01-05", "2026-12")
+
+
+def test_update_cambia_cierre_y_recalcula_mes_conservando_pago(conn):
+    _, b, _ = _juan(conn)
+    fila = db.update_tarjeta_vencimiento(conn, b["id"], cierre="2026-11-30")
+    assert fila["id"] == b["id"]
+    assert fila["vencimiento_pago"] == "2026-12-02"
+    fila = db.update_tarjeta_vencimiento(conn, b["id"], cierre="2027-01-31", vencimiento_pago=None)
+    assert (fila["mes"], fila["cierre"], fila["vencimiento_pago"]) == ("2027-01", "2027-01-31", None)
+    assert len(db.get_tarjeta_vencimientos(conn)) == 3
+
+
+def test_update_rechaza_mes_ocupado_por_otro_cierre(conn):
+    a, _, _ = _juan(conn)
+    with pytest.raises(db.TarjetaVencimientoConflict):
+        db.update_tarjeta_vencimiento(conn, a["id"], cierre="2026-11-05")
+    assert db.get_tarjeta_vencimientos(conn)[0]["cierre"] == "2026-10-22"
+
+
+@pytest.mark.parametrize("cambios", [
+    {"vencimiento_pago": "2026-12-23"},
+    {"vencimiento_pago": "2026-12-01"},
+    {"cierre": "2026-12-03"},  # el pago 02/12 quedaría antes del cierre
+    {"cierre": "2026-02-30"},
+    {"cierre": None},
+])
+def test_update_rechaza_fechas_invalidas_o_pago_no_posterior(conn, cambios):
+    _, b, c = _juan(conn)
+    objetivo = b if "cierre" in cambios else c
+    with pytest.raises(ValueError):
+        db.update_tarjeta_vencimiento(conn, objetivo["id"], **cambios)
+
+
+def test_update_id_inexistente_devuelve_none(conn):
+    assert db.update_tarjeta_vencimiento(conn, 999, cierre="2026-12-01") is None

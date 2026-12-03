@@ -813,17 +813,49 @@ function creditFixedItems(months = null) {
     .map((row) => ({ row, month })));
 }
 
-// Only confirmed closes define cycles. Missing previous/monthly boundaries
-// remain unknown until backfilled; payment dates never define membership.
+// Only confirmed closes define cycles. Missing previous boundaries remain
+// unknown until backfilled; payment dates never define membership.
+// Rediseño 2026-12-03 (Juan: "está difícil ponerlo y no tiene la opción de
+// editarlo"): un ciclo está completo si tiene cierre anterior a <= 45 días
+// (antes se exigían meses calendario consecutivos, que falla con cierres
+// tipo 31/10 → 01/12). Cada resumen se nombra por el MES DEL CIERRE
+// ("Resumen de diciembre" = el que cierra el 23/12), decisión de Juan.
 let creditoCycleSelection = '';
+let creditoCierresOpen = false;   // <details> "Gestionar cierres"
+let creditoEditId = null;         // fila de cierre en edición
+let creditoDeleteId = null;       // fila con confirmación de borrado
+let creditoReorderAck = '';       // 2º toque confirma un cierre que reordena
+let creditoEditDraft = null;      // {id, cierre, pago} tipeado, se conserva ante error
+const CREDIT_MAX_GAP_DAYS = 45;
+const CREDIT_MESES = ['enero', 'febrero', 'marzo', 'abril', 'mayo', 'junio', 'julio',
+  'agosto', 'septiembre', 'octubre', 'noviembre', 'diciembre'];
 function creditMonthIndex(mes) {
   const [year, month] = mes.split('-').map(Number);
   return year * 12 + month - 1;
 }
-function creditNextDay(iso) {
+function creditAddDays(iso, days) {
   const day = new Date(`${iso}T12:00:00Z`);
-  day.setUTCDate(day.getUTCDate() + 1);
+  day.setUTCDate(day.getUTCDate() + days);
   return day.toISOString().slice(0, 10);
+}
+function creditNextDay(iso) {
+  return creditAddDays(iso, 1);
+}
+function creditDaysBetween(fromIso, toIso) {
+  return Math.round((Date.parse(`${toIso}T12:00:00Z`) - Date.parse(`${fromIso}T12:00:00Z`)) / 86400000);
+}
+// Mismo día del mes siguiente (31/01 → 28/02): sugerencia del próximo cierre.
+function creditAddMonth(iso) {
+  const [y, m, d] = iso.split('-').map(Number);
+  const target = new Date(Date.UTC(y, m, 1, 12));
+  const lastDay = new Date(Date.UTC(target.getUTCFullYear(), target.getUTCMonth() + 1, 0, 12)).getUTCDate();
+  target.setUTCDate(Math.min(d, lastDay));
+  return target.toISOString().slice(0, 10);
+}
+function creditMonthName(iso, withYear = null) {
+  const [y, m] = String(iso).split('-').map(Number);
+  const showYear = withYear === null ? String(y) !== todayLocalISO().slice(0, 4) : withYear;
+  return `${CREDIT_MESES[m - 1]}${showYear ? ` ${y}` : ''}`;
 }
 function creditCycles() {
   return [...(DATA.tarjetaVencimientos || [])].filter((v) => v.cierre)
@@ -832,18 +864,30 @@ function creditCycles() {
       id: v.id, mes: v.mes, label: v.cierre,
       from: i === 0 ? null : sorted[i - 1].cierre,
       to: v.cierre,
-      known: i > 0 && creditMonthIndex(v.mes) - creditMonthIndex(sorted[i - 1].mes) === 1,
+      known: i > 0 && creditDaysBetween(sorted[i - 1].cierre, v.cierre) <= CREDIT_MAX_GAP_DAYS,
       vencimientoPago: v.vencimiento_pago || null,
     }));
 }
+// dd/mm; agrega el año (dd/mm/aa) si no es el año en curso (cuotas futuras).
+function creditFechaCargo(iso) {
+  const full = fmtFechaCorta(iso);
+  return String(iso).slice(0, 4) === todayLocalISO().slice(0, 4) ? full.slice(0, 5) : `${full.slice(0, 6)}${full.slice(8)}`;
+}
+function creditCycleName(cycle) {
+  return `Resumen de ${creditMonthName(cycle.to)}`;
+}
 function creditCycleRange(cycle) {
-  if (!cycle.from) return `Inicio desconocido → ${fmtFechaCorta(cycle.to)}`;
+  if (!cycle.from) return `Primer cierre cargado: ${fmtFechaCorta(cycle.to)}`;
   if (!cycle.known) return `Faltan cierres entre ${fmtFechaCorta(cycle.from)} y ${fmtFechaCorta(cycle.to)}`;
   return `${fmtFechaCorta(creditNextDay(cycle.from))} → ${fmtFechaCorta(cycle.to)}`;
 }
 function setCreditoCycle(label) {
   creditoCycleSelection = label;
   renderCreditoDetail();
+}
+let creditoNavValues = [];
+function setCreditoCycleIndex(i) {
+  if (creditoNavValues[i] !== undefined) setCreditoCycle(creditoNavValues[i]);
 }
 
 // Solo para mostrar (dd/mm/aaaa, como lee cualquier factura argentina); el
@@ -2760,76 +2804,194 @@ function renderCuotasDetail() {
     </table>`;
 }
 
-// Panel de administración de CIERRES de tarjeta (mejora Juan 2026-11-05,
-// #6 lista de mejoras; rediseño 2026-11-05 x2 -- primero por pedido de
-// Juan "no está muy didáctica" con revisión CPO/UX/CTO/front-end, después
-// por corrección de modelo del propio Juan: "la fecha que importa es el
-// cierre... entre cierres es lo que entra en la tarjeta del mes vigente" --
-// ver docs/BITACORA.md). Siempre visible arriba del detalle de crédito,
-// incluso sin cargos todavía.
+// Panel de CIERRES de tarjeta (mejora #6 del 2026-11-05; rediseño
+// 2026-12-03 con dream team CPO/UX/UI/CTO por pedido de Juan: "está difícil
+// ponerlo y tampoco tiene la opción de editarlo, está raro como quedó").
+// Arriba va el resumen elegido (protagonista, con flechas ‹ ›); la gestión
+// de cierres vive plegada en "Gestionar cierres": cada fila se edita en el
+// lugar (cierre y fecha de pago, PATCH), se borra con confirmación inline,
+// y "Cargar próximo cierre" llega con la fecha sugerida (+1 mes) y una
+// vista previa del rango que va a juntar. El CIERRE agrupa; el vencimiento
+// de pago es sólo un recordatorio y NUNCA agrupa. "mes" sigue siendo la
+// clave interna derivada del cierre, nunca se le pide a Juan.
 //
-// Primera vez (cero ciclos cargados): Juan necesita DOS fechas para que el
-// ciclo vigente quede bien definido de entrada -- el cierre ANTERIOR (lo
-// previo queda sin asignar si no conocemos su inicio) y el PRÓXIMO cierre.
-// Después alcanza un cierre por vez. "mes" sigue siendo
-// la clave única interna derivada del cierre, nunca se le pide a Juan.
-// "vencimiento_pago" es opcional y NUNCA agrupa -- solo un recordatorio de
-// cuándo hay que pagar ese resumen.
+// Primera vez (cero cierres): hacen falta DOS fechas (cierre anterior +
+// próximo) para que el resumen vigente quede definido de entrada.
+function creditCloseRows() {
+  return [...(DATA.tarjetaVencimientos || [])].filter((v) => v.cierre)
+    .sort((a, b) => a.cierre.localeCompare(b.cierre));
+}
+
+// Vista previa: qué rango y cuántos cargos juntaría un cierre en `cierre`
+// si reemplaza al de `excludeId` (edición) o se suma (alta).
+function creditoPreviewText(cierre, excludeId = null) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(cierre || '')) return '';
+  const others = creditCloseRows().filter((v) => v.id !== excludeId).map((v) => v.cierre);
+  const prev = others.filter((c) => c < cierre).pop();
+  if (!prev) return 'Es el primer cierre: los gastos anteriores quedan sin resumen.';
+  if (creditDaysBetween(prev, cierre) > CREDIT_MAX_GAP_DAYS) {
+    return `Entre el ${fmtFechaCorta(prev)} y el ${fmtFechaCorta(cierre)} hay más de un mes: ¿te faltó cargar un cierre en el medio?`;
+  }
+  const from = creditNextDay(prev);
+  const rows = applyPersonaFiltro((DATA.gastos || []).filter((r) => r.medio_pago === 'Crédito' && r.fecha
+    && r.fecha.slice(0, 10) >= from && r.fecha.slice(0, 10) <= cierre));
+  const total = rows.reduce((value, row) => value + expenseAmount(row), 0);
+  return `Va a juntar los gastos del ${fmtFechaCorta(from)} al ${fmtFechaCorta(cierre)}`
+    + ` (${rows.length} cargo${rows.length === 1 ? '' : 's'} ya cargado${rows.length === 1 ? '' : 's'}${rows.length ? `, ${fmtARS(total)}` : ''}).`;
+}
+function creditoUpdatePreview(inputId, previewId, excludeId = null) {
+  const input = document.getElementById(inputId);
+  const preview = document.getElementById(previewId);
+  if (input && preview) preview.textContent = creditoPreviewText(input.value, excludeId);
+}
+
+// Fecha de pago sugerida: misma distancia cierre→pago que el último resumen
+// con pago cargado (ej. 19/11 → 02/12 = 13 días).
+function creditoPagoGapDays() {
+  const withPay = creditCloseRows().filter((v) => v.vencimiento_pago && v.vencimiento_pago > v.cierre);
+  if (!withPay.length) return null;
+  const last = withPay[withPay.length - 1];
+  return creditDaysBetween(last.cierre, last.vencimiento_pago);
+}
+function creditoSugerirPago(cierreInputId, pagoInputId) {
+  const gap = creditoPagoGapDays();
+  const cierre = document.getElementById(cierreInputId)?.value;
+  if (gap === null || !/^\d{4}-\d{2}-\d{2}$/.test(cierre || '')) return;
+  document.getElementById(pagoInputId).value = creditAddDays(cierre, gap);
+}
+function creditoPagoChip(cierreInputId, pagoInputId, disabledAttr) {
+  const gap = creditoPagoGapDays();
+  if (gap === null) return '';
+  return `<button type="button" class="pill credito-chip" onclick="creditoSugerirPago('${cierreInputId}','${pagoInputId}')" ${disabledAttr}>
+    Sugerir pago: ${gap} días después del cierre (como el último)</button>`;
+}
+
+function creditoToggleCierres(open) {
+  creditoCierresOpen = open;
+}
+function creditoEditar(id) {
+  if (creditoEditId !== id) creditoEditDraft = null;
+  creditoEditId = id;
+  creditoDeleteId = null;
+  creditoReorderAck = '';
+  creditoCierresOpen = true;
+  renderCreditoDetail();
+  document.getElementById('vencimiento-edit-cierre')?.focus?.();
+}
+function creditoCancelarEdicion() {
+  creditoEditId = null;
+  creditoEditDraft = null;
+  creditoDeleteId = null;
+  creditoReorderAck = '';
+  renderCreditoDetail();
+}
+function creditoPedirBorrar(id) {
+  creditoDeleteId = id;
+  renderCreditoDetail();
+}
+function creditoAbrirAlta() {
+  creditoEditId = null;
+  creditoDeleteId = null;
+  creditoCierresOpen = true;
+  renderCreditoDetail();
+  document.getElementById('vencimiento-fecha')?.focus?.();
+}
+
+function renderCierreRow(c, disabledAttr) {
+  const titulo = c.from ? `${creditCycleName(c)} · ${creditCycleRange(c)}` : `Primer cierre cargado · ${fmtFechaCorta(c.to)}`;
+  const pago = c.vencimientoPago ? `pago ${fmtFechaCorta(c.vencimientoPago)}` : 'pago sin cargar';
+  const detalle = c.from ? `Cierre ${fmtFechaCorta(c.to)} · ${pago}` : `Los gastos anteriores no tienen resumen · ${pago}`;
+  if (creditoEditId !== c.id) {
+    return `<li><div class="credito-ciclo-rango"><strong>${escapeHtml(titulo)}</strong><span>${escapeHtml(detalle)}</span></div>
+      <button type="button" class="fijos-secondary" onclick="creditoEditar(${Number(c.id)})" ${disabledAttr}>Editar</button></li>`;
+  }
+  const draft = creditoEditDraft && creditoEditDraft.id === c.id ? creditoEditDraft : null;
+  const valCierre = draft ? draft.cierre : c.to;
+  const valPago = draft ? (draft.pago || '') : (c.vencimientoPago || '');
+  const borrar = creditoDeleteId === c.id
+    ? `<div class="credito-borrar-confirm" role="group" aria-label="Confirmar borrado">
+        <p>¿Borrar el cierre del ${fmtFechaCorta(c.to)}? Sus gastos se suman al resumen siguiente (o quedan sin resumen si es el último). Lo podés volver a cargar cuando quieras.</p>
+        <button type="button" class="fijos-secondary btn-delete" onclick="handleVencimientoDelete(${Number(c.id)})" ${disabledAttr}>Sí, borrar el cierre del ${fmtFechaCorta(c.to)}</button>
+        <button type="button" class="fijos-secondary" onclick="creditoEditar(${Number(c.id)})" ${disabledAttr}>No</button>
+      </div>`
+    : `<button type="button" class="credito-link-borrar" onclick="creditoPedirBorrar(${Number(c.id)})" ${disabledAttr}>Borrar cierre</button>`;
+  return `<li class="credito-cierre-edit">
+    <form id="vencimiento-edit-form" class="super-form" onsubmit="handleVencimientoEditSubmit(event, ${Number(c.id)}); return false;"
+      onkeydown="if (event.key === 'Escape') creditoCancelarEdicion()">
+      <label>Fecha de cierre
+        <input type="date" id="vencimiento-edit-cierre" value="${escapeHtml(valCierre)}" required
+          oninput="creditoUpdatePreview('vencimiento-edit-cierre','vencimiento-edit-preview',${Number(c.id)})" ${disabledAttr}></label>
+      <label>Fecha de pago (opcional)
+        <input type="date" id="vencimiento-edit-pago" value="${escapeHtml(valPago)}" ${disabledAttr}></label>
+      <p class="form-help credito-preview" id="vencimiento-edit-preview" aria-live="polite">${escapeHtml(creditoPreviewText(valCierre, c.id))}</p>
+      ${creditoPagoChip('vencimiento-edit-cierre', 'vencimiento-edit-pago', disabledAttr)}
+      <div class="super-form-actions">
+        <button type="submit" class="btn-print" ${disabledAttr}>Guardar cambios</button>
+        <button type="button" class="fijos-secondary" onclick="creditoCancelarEdicion()" ${disabledAttr}>Cancelar</button>
+      </div>
+    </form>
+    ${borrar}
+  </li>`;
+}
+
 function renderVencimientosAdmin() {
   const cycles = creditCycles(); // ya viene ordenado por cierre ascendente
+  // Un cierre borrado en otra pestaña/Lasso no puede dejar la edición colgada.
+  if (creditoEditId !== null && !cycles.some((c) => c.id === creditoEditId)) { creditoEditId = null; creditoEditDraft = null; }
+  if (creditoDeleteId !== null && !cycles.some((c) => c.id === creditoDeleteId)) creditoDeleteId = null;
   const primeraVez = cycles.length === 0;
   const disabledAttr = !liveMode || writePending ? 'disabled' : '';
+  const last = cycles[cycles.length - 1];
+  const sugerido = last ? creditAddMonth(last.to) : '';
+  const legacy = (DATA.tarjetaVencimientos || []).filter((v) => !v.cierre);
   return `
-    <div class="credito-vencimientos">
-      <p class="form-help">¿Cómo funciona? Cada CIERRE que cargás define un
-        ciclo: todo lo que gastaste en crédito desde el día siguiente al
-        cierre anterior hasta este cierre, se agrupa en el resumen de ese
-        ciclo (el vencimiento de pago es otro dato, aparte, solo para que no
-        te olvides de pagarlo -- no afecta qué gasto entra en qué resumen).</p>
+    <details class="credito-vencimientos" id="credito-cierres" ${creditoCierresOpen || primeraVez ? 'open' : ''}
+      ontoggle="creditoToggleCierres(this.open)">
+      <summary>Gestionar cierres${cycles.length ? ` (${cycles.length})` : ''}</summary>
+      <p class="form-help">Cada resumen junta lo que gastaste en crédito desde el día después del cierre anterior hasta su cierre. La fecha de pago es sólo un recordatorio.</p>
       ${cycles.length ? `<ul class="credito-vencimientos-list">
-        ${[...cycles].reverse().map((c) => `<li>
-          <div class="credito-ciclo-rango">
-            <strong>${creditCycleRange(c)}</strong>
-            <span>Cierra el <time datetime="${escapeHtml(c.to)}">${fmtFechaCorta(c.to)}</time>${c.vencimientoPago ? ` · se paga el ${fmtFechaCorta(c.vencimientoPago)}` : ''}</span>
-          </div>
-          <button type="button" class="fijos-secondary" onclick="handleVencimientoDelete(${Number(DATA.tarjetaVencimientos.find((v) => v.cierre === c.to).id)})"
-            ${disabledAttr}>Borrar</button>
-        </li>`).join('')}
+        ${[...cycles].reverse().map((c) => renderCierreRow(c, disabledAttr)).join('')}
       </ul>` : `<div class="credito-vencimientos-empty">
         <p>Todavía no cargaste ningún cierre — por ahora tus gastos en
-          crédito se agrupan por mes calendario, no por ciclo real de resumen.</p>
+          crédito se agrupan por mes calendario, no por resumen real.</p>
         <p class="credito-vencimientos-ejemplo">Ejemplo: si tu tarjeta cerró
-          el <strong>24/10</strong> y el próximo cierre es el
-          <strong>24/11</strong>, todo lo que compres en crédito entre el
-          <strong>25/10 y el 24/11</strong> va a aparecer agrupado como el
-          ciclo que cierra el 24/11 en vez de mezclarse entre octubre y
-          noviembre. Por eso para arrancar hace falta cargar ESE cierre
-          anterior además del próximo.</p>
+          el <strong>22/10</strong> y el próximo cierre es el
+          <strong>19/11</strong>, todo lo que compres en crédito entre el
+          <strong>23/10 y el 19/11</strong> va al resumen que cierra el 19/11.
+          Por eso para arrancar hacen falta las dos fechas.</p>
       </div>`}
-      ${(DATA.tarjetaVencimientos || []).some((v) => !v.cierre) ? `<p class="form-help">Hay fechas de pago antiguas sin confirmar su cierre. No definen ciclos: cargá los cierres reales (la fecha de pago conservada se muestra abajo).</p>
-        <ul>${DATA.tarjetaVencimientos.filter((v) => !v.cierre).map((v) => `<li>${escapeHtml(v.mes)} · pago ${fmtFechaCorta(v.vencimiento_pago)} · cierre pendiente de confirmar <button type="button" onclick="handleVencimientoDelete(${Number(v.id)})" ${disabledAttr}>Borrar</button></li>`).join('')}</ul>` : ''}
+      ${legacy.length ? `<p class="form-help">Hay fechas de pago antiguas sin confirmar su cierre. No definen resúmenes: cargá los cierres reales.</p>
+        <ul>${legacy.map((v) => `<li>${escapeHtml(v.mes)} · pago ${fmtFechaCorta(v.vencimiento_pago)} · cierre pendiente de confirmar <button type="button" onclick="handleVencimientoDelete(${Number(v.id)})" ${disabledAttr}>Borrar</button></li>`).join('')}</ul>` : ''}
       ${primeraVez ? `
       <form id="vencimiento-form-inicial" class="super-form" onsubmit="handleVencimientoFormInicialSubmit(event); return false;">
         <label>Cierre ANTERIOR (el que ya pasó)
           <input type="date" id="vencimiento-cierre-anterior" required ${disabledAttr}></label>
-        <label>PRÓXIMO cierre (el que define tu mes vigente)
+        <label>PRÓXIMO cierre (el del resumen en curso)
           <input type="date" id="vencimiento-cierre-proximo" required ${disabledAttr}></label>
         <label>¿Cuándo se paga ese próximo resumen? (opcional)
           <input type="date" id="vencimiento-pago-inicial" ${disabledAttr}></label>
         <button type="submit" class="btn-print" ${disabledAttr}>Guardar los dos cierres</button>
-      </form>` : `
-      <form id="vencimiento-form" class="super-form" onsubmit="handleVencimientoFormSubmit(event); return false;">
+      </form>` : creditoEditId !== null ? '' : `
+      <form id="vencimiento-form" class="super-form credito-alta" onsubmit="handleVencimientoFormSubmit(event); return false;">
         <label>Próximo cierre
-          <input type="date" id="vencimiento-fecha" required ${disabledAttr}></label>
-        <label>¿Cuándo se paga? (opcional)
+          <input type="date" id="vencimiento-fecha" value="${escapeHtml(sugerido)}" required
+            oninput="creditoUpdatePreview('vencimiento-fecha','vencimiento-add-preview')" ${disabledAttr}></label>
+        <label>¿Cuándo se paga? (opcional, se puede agregar después)
           <input type="date" id="vencimiento-pago-fecha" ${disabledAttr}></label>
-        <button type="submit" class="btn-print" ${disabledAttr}>Guardar cierre</button>
+        <p class="form-help credito-preview" id="vencimiento-add-preview" aria-live="polite">${escapeHtml(creditoPreviewText(sugerido))}</p>
+        ${creditoPagoChip('vencimiento-fecha', 'vencimiento-pago-fecha', disabledAttr)}
+        <div class="super-form-actions"><button type="submit" class="btn-print" ${disabledAttr}>Guardar cierre</button></div>
       </form>
-      <p class="form-help">¿Te olvidaste de cargar el cierre de un mes
-        anterior? Lo podés agregar en cualquier momento con su fecha real
-        -- los ciclos se reordenan solos.</p>`}
+      <p class="form-help">¿Te faltó un cierre viejo? Cargalo con su fecha real: los resúmenes se reordenan solos.</p>`}
       <p class="field-error" id="vencimiento-form-error" role="alert"></p>
-    </div>`;
+    </details>`;
+}
+
+async function readTarjetaResponse(response, fallback) {
+  let result = null;
+  try { result = await response.json(); } catch { /* respuesta sin cuerpo JSON válido */ }
+  if (!response.ok) throw new Error(result?.error || `HTTP ${response.status}: ${fallback}`);
+  return result?.vencimiento;
 }
 
 async function saveTarjetaVencimiento(mes, cierre, vencimientoPago) {
@@ -2842,10 +3004,16 @@ async function saveTarjetaVencimiento(mes, cierre, vencimientoPago) {
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(payload),
   });
-  let result = null;
-  try { result = await response.json(); } catch { /* respuesta sin cuerpo JSON válido */ }
-  if (!response.ok) throw new Error(result?.error || `HTTP ${response.status}: no se pudo guardar.`);
-  return result?.vencimiento;
+  return readTarjetaResponse(response, 'no se pudo guardar.');
+}
+
+async function patchTarjetaVencimiento(id, changes) {
+  const response = await fetch(`/api/tarjeta-vencimientos/${encodeURIComponent(id)}`, {
+    method: 'PATCH', credentials: 'same-origin',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(changes),
+  });
+  return readTarjetaResponse(response, 'no se pudo editar el cierre.');
 }
 
 async function deleteTarjetaVencimientoRequest(id) {
@@ -2859,44 +3027,62 @@ async function deleteTarjetaVencimientoRequest(id) {
   }
 }
 
-// Duplicado = dos cierres que caen en el mismo mes calendario derivado
-// (una sola tarjeta, un resumen por mes) -- mensaje específico citando el
-// cierre existente, en vez de un error genérico del backend.
-function validarCierreNoDuplicado(cierre, errorBox) {
+// Un resumen por mes calendario (una sola tarjeta): si el cierre cae en un
+// mes que ya tiene cierre, se ofrece editar ESE cierre en vez de pedir que
+// se borre primero.
+function validarCierreNoDuplicado(cierre, errorBox, excludeId = null) {
   const mes = cierre.slice(0, 7);
-  const existente = (DATA.tarjetaVencimientos || []).find((v) => v.mes === mes);
+  const existente = (DATA.tarjetaVencimientos || []).find((v) => v.mes === mes && v.id !== excludeId);
   if (existente && existente.cierre) {
-    errorBox.textContent = `Ya hay un cierre cargado para ese mes (${fmtFechaCorta(existente.cierre)}). Si lo cargaste mal, borralo primero.`;
+    const msg = `Ya hay un cierre en ${creditMonthName(existente.cierre, true)} (${fmtFechaCorta(existente.cierre)}).`;
+    errorBox.textContent = msg;
+    if (excludeId === null) {
+      errorBox.innerHTML = `${escapeHtml(msg)} <button type="button" class="fijos-secondary" onclick="creditoEditar(${Number(existente.id)})">Editar ese cierre</button>`;
+    }
     return null;
   }
   return mes;
+}
+
+function validarPagoPosterior(cierre, pago, errorBox) {
+  if (pago && pago <= cierre) {
+    errorBox.textContent = `La fecha de pago tiene que ser después del cierre (${fmtFechaCorta(cierre)}).`;
+    return false;
+  }
+  return true;
 }
 
 async function runTarjetaWrite(work, recoveryHint = '') {
   writePending = true;
   updateAvailability();
   let message = '';
+  let ok = false;
   // Disable the existing controls without replacing the form or its values.
-  document.querySelectorAll('.credito-vencimientos input, .credito-vencimientos button').forEach((el) => { el.disabled = true; });
+  document.querySelectorAll('.credito-vencimientos input, .credito-vencimientos button, .credito-hero button, .credito-aviso button').forEach((el) => { el.disabled = true; });
   try {
     await work();
+    ok = true;
     await loadLive();
   } catch (error) {
     message = `${error.message || 'No se pudo completar la operación.'} `;
     // A failed response may have committed. Read back before offering retry;
-    // both POSTs are upserts, so retrying the initial pair is safe as well.
+    // POST is an upsert by month and PATCH/DELETE target one id, so
+    // repeating the same request never duplicates closes.
     try {
       DATA.tarjetaVencimientos = requireList(await fetchJSON('/api/tarjeta-vencimientos'), 'vencimientos');
-      message += `Revisá los cierres guardados y completá el faltante. ${recoveryHint}`;
+      message += ok ? 'Se guardó, pero no se pudo actualizar el panel. Recargá.' : `Revisá los cierres guardados y completá el faltante. ${recoveryHint}`;
     } catch {
       message += 'No se pudo verificar qué quedó guardado. Recargá antes de reintentar; repetir las mismas fechas no duplica cierres.';
     }
   } finally {
     writePending = false;
+    if (ok) { creditoEditId = null; creditoDeleteId = null; creditoReorderAck = ''; creditoEditDraft = null; }
     updateAvailability();
     renderCreditoDetail();
-    document.getElementById('vencimiento-form-error').textContent = message;
+    const box = document.getElementById('vencimiento-form-error');
+    if (box) box.textContent = message;
   }
+  return ok;
 }
 
 async function handleVencimientoFormSubmit(event) {
@@ -2907,12 +3093,48 @@ async function handleVencimientoFormSubmit(event) {
   const errorBox = document.getElementById('vencimiento-form-error');
   errorBox.textContent = '';
   if (!/^\d{4}-\d{2}-\d{2}$/.test(cierre)) {
-    errorBox.textContent = 'Completá una fecha de cierre válida.';
+    errorBox.textContent = 'Elegí la fecha de cierre.';
     return;
   }
+  if (!validarPagoPosterior(cierre, vencimientoPago, errorBox)) return;
   const mes = validarCierreNoDuplicado(cierre, errorBox);
   if (!mes) return;
   await runTarjetaWrite(() => saveTarjetaVencimiento(mes, cierre, vencimientoPago), `Cierre solicitado: ${fmtFechaCorta(cierre)}.`);
+}
+
+// Edición de un cierre existente (PATCH). Si la fecha nueva salta por
+// encima de otro cierre (cambia el orden de los resúmenes), el primer toque
+// sólo avisa; el segundo con la misma fecha confirma.
+async function handleVencimientoEditSubmit(event, id) {
+  event.preventDefault();
+  if (!liveMode || writePending) return;
+  const cierre = document.getElementById('vencimiento-edit-cierre').value;
+  const pago = document.getElementById('vencimiento-edit-pago').value || null;
+  const errorBox = document.getElementById('vencimiento-form-error');
+  errorBox.textContent = '';
+  const actual = (DATA.tarjetaVencimientos || []).find((v) => v.id === id);
+  if (!actual) { errorBox.textContent = 'Ese cierre ya no existe. Recargá.'; return; }
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(cierre)) { errorBox.textContent = 'Elegí la fecha de cierre.'; return; }
+  if (!validarPagoPosterior(cierre, pago, errorBox)) return;
+  if (!validarCierreNoDuplicado(cierre, errorBox, id)) return;
+  creditoEditDraft = { id, cierre, pago };
+  const changes = {};
+  if (cierre !== actual.cierre) changes.cierre = cierre;
+  if (pago !== (actual.vencimiento_pago || null)) changes.vencimiento_pago = pago;
+  if (!Object.keys(changes).length) { creditoCancelarEdicion(); return; }
+  if (changes.cierre) {
+    const otros = creditCloseRows().filter((v) => v.id !== id).map((v) => v.cierre);
+    const antesViejo = otros.filter((c) => c < actual.cierre).length;
+    const antesNuevo = otros.filter((c) => c < cierre).length;
+    const ack = `${id}:${cierre}`;
+    if (antesViejo !== antesNuevo && creditoReorderAck !== ack) {
+      creditoReorderAck = ack;
+      const vecino = antesNuevo > antesViejo ? otros[antesNuevo - 1] : otros[antesNuevo];
+      errorBox.textContent = `Con esta fecha el cierre pasa al otro lado del ${fmtFechaCorta(vecino)} y cambia el orden de los resúmenes. Si es correcta, tocá «Guardar cambios» de nuevo.`;
+      return;
+    }
+  }
+  await runTarjetaWrite(() => patchTarjetaVencimiento(id, changes), `Cambio solicitado: cierre ${fmtFechaCorta(cierre)}.`);
 }
 
 // Primera carga (sin ningún ciclo todavía): dos cierres de una sola vez
@@ -2938,73 +3160,143 @@ async function handleVencimientoFormInicialSubmit(event) {
     errorBox.textContent = 'Los dos cierres caen en el mismo mes calendario -- revisá las fechas.';
     return;
   }
+  if (!validarPagoPosterior(proximo, vencimientoPago, errorBox)) return;
   await runTarjetaWrite(async () => {
     await saveTarjetaVencimiento(anterior.slice(0, 7), anterior, null);
     await saveTarjetaVencimiento(proximo.slice(0, 7), proximo, vencimientoPago);
   }, `Cierres solicitados: ${fmtFechaCorta(anterior)} y ${fmtFechaCorta(proximo)}.`);
 }
 
+// La confirmación es inline (creditoPedirBorrar → "Sí, borrar..."), no un
+// confirm() nativo. Las fechas de pago legacy sin cierre se borran directo:
+// no definen resúmenes.
 async function handleVencimientoDelete(id) {
   if (!liveMode || writePending) return;
-  // Borrar un cierre que no es el más reciente recalcula el rango de
-  // TODOS los posteriores (creditCycles() reordena por fecha, no por
-  // referencia fija) -- confirmación explícita antes de un borrado que
-  // puede resimular agrupaciones que Juan ya daba por "cerradas".
-  const ordenados = [...(DATA.tarjetaVencimientos || [])].filter((v) => v.cierre).sort((a, b) => a.cierre.localeCompare(b.cierre));
-  const esElUltimo = ordenados.length && ordenados[ordenados.length - 1].id === id;
-  if (!esElUltimo && !confirm('Esto va a cambiar el ciclo de los cierres posteriores. ¿Confirmás?')) return;
   await runTarjetaWrite(() => deleteTarjetaVencimientoRequest(id));
+}
+
+// Opciones navegables con ‹ ›, en orden cronológico. El primer cierre (sin
+// inicio conocido) no es un resumen navegable: sus gastos van a "Sin
+// resumen", que sólo aparece si tiene cargos.
+function creditNavOptions(cycles, labelOf) {
+  const today = todayLocalISO();
+  const last = cycles[cycles.length - 1];
+  const opts = [];
+  if (labelOf.some((l) => l === 'sin-asignar')) opts.push({ value: 'sin-asignar', text: 'Gastos sin resumen' });
+  cycles.filter((c) => c.from).forEach((c) => opts.push({ value: c.label, text: creditCycleName(c) }));
+  if (labelOf.some((l) => l === 'abierto') || today > last.to) {
+    opts.push({ value: 'abierto', text: `Después del ${fmtFechaCorta(last.to)}` });
+  }
+  if (!opts.length) opts.push({ value: last.label, text: creditCycleName(last) });
+  return opts;
+}
+
+function renderCreditoHero(selected, cycles, total, count) {
+  const today = todayLocalISO();
+  const last = cycles[cycles.length - 1];
+  let title, range, status = '', pago = '';
+  if (selected) {
+    title = creditCycleName(selected);
+    range = creditCycleRange(selected);
+    if (!selected.from) {
+      status = 'Primer cierre cargado: falta el cierre anterior para saber desde cuándo junta gastos.';
+    } else if (!selected.known) {
+      status = 'Falta cargar un cierre en el medio: sus gastos se ven en «Gastos sin resumen».';
+    } else if (today > selected.to) {
+      status = `Cerró el ${fmtFechaCorta(selected.to)}`;
+    } else if (today > selected.from) {
+      const dias = creditDaysBetween(today, selected.to);
+      status = dias === 0 ? 'En curso · cierra hoy' : `En curso · cierra en ${dias} día${dias === 1 ? '' : 's'}`;
+    } else {
+      status = 'Todavía no empezó';
+    }
+    const disabledAttr = !liveMode || writePending ? 'disabled' : '';
+    pago = selected.vencimientoPago
+      ? `Vencimiento de pago: ${fmtFechaCorta(selected.vencimientoPago)}`
+      : `Vencimiento de pago sin cargar <button type="button" class="credito-link" onclick="creditoEditar(${Number(selected.id)})" ${disabledAttr}>+ agregar</button>`;
+  } else if (creditoCycleSelection === 'abierto') {
+    title = `Después del ${fmtFechaCorta(last.to)}`;
+    range = `Desde el ${fmtFechaCorta(creditNextDay(last.to))}`;
+    status = `Todavía no cargaste el próximo cierre.${(DATA.gastos || []).some((r) => r.medio_pago === 'Crédito' && r.fecha && r.fecha.slice(0, 10) > today) ? ' Incluye cuotas futuras.' : ''}`;
+  } else {
+    title = 'Gastos sin resumen';
+    range = cycles[0] ? `Hasta el ${fmtFechaCorta(cycles[0].to)} o en meses sin cierre` : '';
+    status = 'No sabemos a qué resumen pertenecen: falta un cierre anterior.';
+  }
+  return `<div class="credito-hero">
+      <div class="credito-hero-title">${escapeHtml(title)}</div>
+      <div class="credito-hero-range">${escapeHtml(range)}</div>
+      <div class="credito-hero-status" aria-live="polite">${escapeHtml(status)}</div>
+      <div class="credito-hero-total">${DATA.loadErrors.gastos ? 'No disponible' : fmtARS(total)}</div>
+      <div class="form-help">${count} cargo${count === 1 ? '' : 's'} con fecha</div>
+      ${pago ? `<div class="credito-hero-pago">${pago}</div>` : ''}
+    </div>`;
 }
 
 function renderCreditoDetail() {
   const inner = document.getElementById('credito-detail-inner');
   const cycles = creditCycles();
   const admin = renderVencimientosAdmin();
-  let rows, fixedItems, selector = '', note = '', title;
+  const today = todayLocalISO();
+  let rows, fixedItems, nav = '', aviso = '', hero, fixedMonth;
   if (!cycles.length) {
     rows = applyPersonaFiltro(filterGastosPeriod(period.from, period.to).filter((r) => r.medio_pago === 'Crédito'));
     fixedItems = creditFixedItems();
-    title = 'Total fechado del período calendario';
-    note = 'Sin cierres confirmados: vista del calendario global, no de un resumen bancario.';
+    fixedMonth = null;
+    const total = rows.reduce((value, row) => value + expenseAmount(row), 0);
+    hero = `<div class="credito-hero"><div class="credito-hero-title">Crédito del período elegido</div>
+      <div class="credito-hero-status">Sin cierres cargados: se agrupa por mes calendario, no por resumen.</div>
+      <div class="credito-hero-total">${DATA.loadErrors.gastos ? 'No disponible' : fmtARS(total)}</div>
+      <div class="form-help">${rows.length} cargo${rows.length === 1 ? '' : 's'} con fecha · Total fechado del período calendario</div></div>`;
   } else {
-    const choices = [...cycles.map((c) => ({ value: c.label, text: `${c.mes} · cierra ${fmtFechaCorta(c.to)}${c.known ? '' : ' · incompleto'}` })),
-      { value: 'abierto', text: 'Ciclo abierto · falta próximo cierre' },
-      { value: 'sin-asignar', text: 'Sin asignar · límites desconocidos / meses faltantes' }];
-    if (!choices.some((c) => c.value === creditoCycleSelection)) {
-      creditoCycleSelection = cycles.find((c) => c.to >= todayLocalISO())?.label || 'abierto';
+    const allCredit = applyPersonaFiltro(DATA.gastos.filter((r) => r.medio_pago === 'Crédito'));
+    const last = cycles[cycles.length - 1];
+    const labelOf = allCredit.map((r) => creditCycleForDate(r.fecha, cycles)
+      || (r.fecha && r.fecha.slice(0, 10) > last.to ? 'abierto' : 'sin-asignar'));
+    const options = creditNavOptions(cycles, labelOf);
+    if (!options.some((o) => o.value === creditoCycleSelection)) {
+      const current = cycles.find((c) => c.from && c.to >= today)?.label || 'abierto';
+      creditoCycleSelection = options.some((o) => o.value === current) ? current : options[options.length - 1].value;
     }
+    const idx = options.findIndex((o) => o.value === creditoCycleSelection);
+    creditoNavValues = options.map((o) => o.value);
+    const prev = options[idx - 1];
+    const next = options[idx + 1];
+    nav = `<div class="credito-ciclo-nav">
+      <button type="button" class="fijos-secondary" aria-label="Resumen anterior" onclick="setCreditoCycleIndex(${idx - 1})" ${prev ? '' : 'disabled'}>‹</button>
+      <select id="credito-cycle-select" aria-label="Elegir resumen" onchange="setCreditoCycle(this.value)">${options.map((o) => `<option value="${escapeHtml(o.value)}" ${o.value === creditoCycleSelection ? 'selected' : ''}>${escapeHtml(o.text)}</option>`).join('')}</select>
+      <button type="button" class="fijos-secondary" aria-label="Resumen siguiente" onclick="setCreditoCycleIndex(${idx + 1})" ${next ? '' : 'disabled'}>›</button>
+    </div>`;
+    rows = allCredit.filter((r, i) => labelOf[i] === creditoCycleSelection);
     const selected = cycles.find((c) => c.label === creditoCycleSelection);
-    selector = `<label for="credito-cycle-select">Resumen / ciclo (actual e históricos)</label>
-      <select id="credito-cycle-select" onchange="setCreditoCycle(this.value)">${choices.map((c) => `<option value="${escapeHtml(c.value)}" ${c.value === creditoCycleSelection ? 'selected' : ''}>${escapeHtml(c.text)}</option>`).join('')}</select>`;
-    rows = applyPersonaFiltro(DATA.gastos.filter((r) => r.medio_pago === 'Crédito')).filter((r) => {
-      const assigned = creditCycleForDate(r.fecha, cycles);
-      const label = assigned || (r.fecha && r.fecha.slice(0, 10) > cycles[cycles.length - 1].to ? 'abierto' : 'sin-asignar');
-      return label === creditoCycleSelection;
-    });
-    // Fixed rows have no actual charge dates. Show monthly reference estimates
-    // separately, never invent a charge on day 1 or assign them to a statement.
-    const months = selected ? [selected.to.slice(0, 7)] : [todayLocalISO().slice(0, 7)];
-    fixedItems = creditFixedItems(months);
-    title = selected ? `Total fechado del ciclo ${selected.mes}` : 'Total fechado sin ciclo confirmado';
-    note = `Vista de ciclo independiente del calendario global; conserva el filtro de persona. La tarjeta principal muestra el total del período calendario e incluye estimaciones de fijos, no este ciclo. `
-      + (selected ? `${creditCycleRange(selected)}.${selected.vencimientoPago ? ` Se paga el ${fmtFechaCorta(selected.vencimientoPago)}.` : ' Vencimiento de pago no informado.'}`
-        : creditoCycleSelection === 'abierto' ? 'Ciclo abierto: falta registrar el próximo cierre.' : 'Cargos sin asignar: faltan cierres o el inicio es desconocido.')
-      + (selected && !selected.known ? ' No se asignan cargos a este ciclo hasta completar los cierres faltantes; consultá Sin asignar.' : '');
+    fixedMonth = selected ? selected.to.slice(0, 7) : today.slice(0, 7);
+    fixedItems = creditFixedItems([fixedMonth]);
+    const total = rows.reduce((value, row) => value + expenseAmount(row), 0);
+    hero = renderCreditoHero(selected, cycles, total, rows.length);
+    if (today > last.to) {
+      const disabledAttr = !liveMode || writePending ? 'disabled' : '';
+      aviso = `<div class="credito-aviso" role="status">El ${escapeHtml(creditCycleName(last).replace('Resumen', 'resumen'))} ya cerró el ${fmtFechaCorta(last.to)}. ¿Cuándo cierra el próximo?
+        <button type="button" class="btn-print" onclick="creditoAbrirAlta()" ${disabledAttr}>Cargar próximo cierre</button></div>`;
+    }
   }
-  const total = rows.reduce((value, row) => value + expenseAmount(row), 0);
-  inner.innerHTML = `${admin}${selector}<p class="form-help">${escapeHtml(note)}</p>
+  inner.innerHTML = `${aviso}${nav}${hero}
+    ${cycles.length ? '<p class="form-help">Este total es del resumen, no del mes calendario de la tarjeta de arriba.</p>' : ''}
     ${DATA.loadErrors.gastos ? '<p role="alert">Gastos no disponibles: total parcial, no conciliable.</p>' : ''}
-    ${rows.length ? `<table><thead><tr><th>Fecha</th><th>Descripción</th><th>Categoría</th><th>Monto</th></tr></thead><tbody>
-      ${rows.sort((a, b) => String(a.fecha || '').localeCompare(String(b.fecha || ''))).map((r) => `<tr>
-        <td class="td-muted">${escapeHtml(r.fecha || 'Sin fecha')}</td><td>${escapeHtml(r.descripcion_original)}</td>
-        <td class="td-muted">${escapeHtml(r.categoria)}</td><td class="td-amount td-accent">${expenseAmountLabel(r)}</td>
-      </tr>`).join('')}</tbody></table>` : '<div class="empty-state">Sin cargos fechados en esta selección.</div>'}
-    <div class="credito-tarjeta-header">${escapeHtml(title)} · ${DATA.loadErrors.gastos ? 'No disponible' : fmtARS(total)}</div>
-    <p class="form-help">Fijos estimados / sin asignar: sin fecha real de cargo. Referencia mensual, excluida del total fechado; no es una conciliación exacta del resumen bancario. No se suman meses ni se inventan fechas de débito.</p>
+    ${rows.length ? `<ul class="credito-cargos">
+      ${rows.sort((a, b) => String(a.fecha || '').localeCompare(String(b.fecha || ''))).map((r) => `<li>
+        <span class="credito-cargo-fecha">${escapeHtml(r.fecha ? creditFechaCargo(r.fecha) : 'Sin fecha')}</span>
+        <span class="credito-cargo-desc">${escapeHtml(r.descripcion_original)}<small>${escapeHtml(r.categoria)}</small></span>
+        <span class="credito-cargo-monto td-amount td-accent">${expenseAmountLabel(r)}</span>
+      </li>`).join('')}</ul>` : '<div class="empty-state">Sin cargos con fecha en este resumen.</div>'}
     ${DATA.loadErrors.fijos ? '<p role="alert">Fijos no disponibles.</p>' : ''}
-    ${fixedItems.length ? `<table><thead><tr><th>Mes de referencia (no fecha de cargo)</th><th>Fijo estimado</th><th>Monto estimado</th></tr></thead><tbody>
-      ${fixedItems.map(({ row, month }) => `<tr><td>${escapeHtml(month)}</td><td>${escapeHtml(row.nombre)} · fijo estimado / sin asignar</td>
-        <td class="td-amount">${fixedAmountLabel(row, month, personaFiltro)}</td></tr>`).join('')}</tbody></table>` : ''}`;
+    ${fixedItems.length ? `<details class="credito-fijos"><summary>Fijos estimados${fixedMonth ? ` de ${escapeHtml(creditMonthName(`${fixedMonth}-01`))}` : ''} (${fixedItems.length}) · no suman al total</summary>
+      <p class="form-help">Estimados, sin fecha real de cargo: referencia mensual, no se asignan a ningún resumen.</p>
+      <ul class="credito-cargos">${fixedItems.map(({ row, month }) => `<li>
+        <span class="credito-cargo-fecha">${escapeHtml(month)}</span>
+        <span class="credito-cargo-desc">${escapeHtml(row.nombre)} · fijo estimado</span>
+        <span class="credito-cargo-monto td-amount">${fixedAmountLabel(row, month, personaFiltro)}</span>
+      </li>`).join('')}</ul></details>` : ''}
+    ${admin}`;
 }
 
 // Detalle de deuda: composición gasto a gasto del saldo pendiente actual

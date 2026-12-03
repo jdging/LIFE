@@ -365,6 +365,7 @@ class _App:
         ("GET", re.compile(r"^/api/categories$"), "list_categories"),
         ("GET", re.compile(r"^/api/tarjeta-vencimientos$"), "list_tarjeta_vencimientos"),
         ("POST", re.compile(r"^/api/tarjeta-vencimientos$"), "create_tarjeta_vencimiento"),
+        ("PATCH", re.compile(r"^/api/tarjeta-vencimientos/(?P<id>\d+)$"), "update_tarjeta_vencimiento"),
         ("DELETE", re.compile(r"^/api/tarjeta-vencimientos/(?P<id>\d+)$"), "delete_tarjeta_vencimiento"),
         # --- Telegram (brief S2/S3, T2): rutas internas, no se agregan al
         # proxy de Vercel (middleware.js no se toca).
@@ -1364,11 +1365,46 @@ class _App:
             return self._error(start_response, 400, "cierre es obligatorio y debe ser 'YYYY-MM-DD' válida.")
         if vencimiento_pago is not None and not _is_iso_date(vencimiento_pago):
             return self._error(start_response, 400, "vencimiento_pago debe ser 'YYYY-MM-DD' válida si se incluye.")
+        if vencimiento_pago is not None and vencimiento_pago <= cierre:
+            return self._error(start_response, 400, "vencimiento_pago debe ser posterior al cierre.")
         try:
             fila = db.set_tarjeta_vencimiento(conn, mes, cierre, vencimiento_pago)
         except ValueError as exc:
             return self._error(start_response, 400, str(exc))
         return self._json(start_response, 201, {"vencimiento": fila})
+
+    # Edición de un cierre existente (mejora Juan 2026-12-03). Campos
+    # opcionales: omitido = se conserva; vencimiento_pago null = se borra.
+    # `mes` lo recalcula el backend desde `cierre`; 409 si choca con otro.
+    def update_tarjeta_vencimiento(self, ctx, conn, start_response):
+        vencimiento_id = int(ctx.path_params["id"])
+        data, err = self._parse_json(ctx, start_response)
+        if err is not None:
+            return err
+        unknown = self._unknown_fields(data.keys(), {"cierre", "vencimiento_pago"})
+        if unknown:
+            return self._error(start_response, 400, "campos desconocidos.")
+        if not data:
+            return self._error(start_response, 400, "no hay cambios: mandá cierre y/o vencimiento_pago.")
+        kwargs = {}
+        if "cierre" in data:
+            if not _is_iso_date(data["cierre"]):
+                return self._error(start_response, 400, "cierre debe ser 'YYYY-MM-DD' válida.")
+            kwargs["cierre"] = data["cierre"]
+        if "vencimiento_pago" in data:
+            pago = data["vencimiento_pago"]
+            if pago is not None and not _is_iso_date(pago):
+                return self._error(start_response, 400, "vencimiento_pago debe ser 'YYYY-MM-DD' válida o null.")
+            kwargs["vencimiento_pago"] = pago
+        try:
+            fila = db.update_tarjeta_vencimiento(conn, vencimiento_id, **kwargs)
+        except db.TarjetaVencimientoConflict as exc:
+            return self._error(start_response, 409, str(exc))
+        except ValueError as exc:
+            return self._error(start_response, 400, str(exc))
+        if fila is None:
+            return self._error(start_response, 404, f"no existe vencimiento id={vencimiento_id}.")
+        return self._json(start_response, 200, {"vencimiento": fila})
 
     def delete_tarjeta_vencimiento(self, ctx, conn, start_response):
         vencimiento_id = int(ctx.path_params["id"])

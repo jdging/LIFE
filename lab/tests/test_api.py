@@ -1174,6 +1174,45 @@ class ApiTest(WsgiApiTestCase):
             "POST", "/api/tarjeta-vencimientos", {"mes": "2027-01", "cierre": "2027-01-10"}, auth=False
         )[0], 401)
 
+    def test_tarjeta_vencimientos_patch_edita_por_id(self):
+        # Mejora Juan 2026-12-03: editar cierre / pago sin borrar.
+        ids = {}
+        for mes, cierre, pago in (("2026-10", "2026-10-22", None), ("2026-11", "2026-11-19", "2026-12-02"),
+                                  ("2026-12", "2026-12-23", None)):
+            body = {"mes": mes, "cierre": cierre}
+            if pago:
+                body["vencimiento_pago"] = pago
+            status, resp, _ = self.request("POST", "/api/tarjeta-vencimientos", body)
+            self.assertEqual(status, 201)
+            ids[mes] = resp["vencimiento"]["id"]
+        dic = ids["2026-12"]
+        url = f"/api/tarjeta-vencimientos/{dic}"
+        status, body, _ = self.request("PATCH", url, {"vencimiento_pago": "2027-01-05"})
+        self.assertEqual(status, 200)
+        self.assertEqual((body["vencimiento"]["cierre"], body["vencimiento"]["vencimiento_pago"]),
+                         ("2026-12-23", "2027-01-05"))
+        # Mover el cierre a otro mes recalcula `mes` y conserva el pago.
+        status, body, _ = self.request("PATCH", url, {"cierre": "2027-01-02"})
+        self.assertEqual(status, 200)
+        self.assertEqual((body["vencimiento"]["mes"], body["vencimiento"]["vencimiento_pago"]), ("2027-01", "2027-01-05"))
+        # Errores: choque de mes (409), pago no posterior / vacío / campo extra (400), id inexistente (404).
+        self.assertEqual(self.request("PATCH", url, {"cierre": "2026-11-28"})[0], 409)
+        self.assertEqual(self.request("PATCH", url, {"vencimiento_pago": "2027-01-01"})[0], 400)
+        self.assertEqual(self.request("PATCH", url, {})[0], 400)
+        self.assertEqual(self.request("PATCH", url, {"mes": "2027-01"})[0], 400)
+        self.assertEqual(self.request("PATCH", url, {"cierre": "no-es-fecha"})[0], 400)
+        self.assertEqual(self.request("PATCH", "/api/tarjeta-vencimientos/999999", {"cierre": "2027-03-01"})[0], 404)
+        # null borra el pago.
+        status, body, _ = self.request("PATCH", url, {"cierre": "2026-12-23", "vencimiento_pago": None})
+        self.assertEqual(status, 200)
+        self.assertIsNone(body["vencimiento"]["vencimiento_pago"])
+        _, body, _ = self.request("GET", "/api/tarjeta-vencimientos")
+        self.assertEqual([v["cierre"] for v in body["vencimientos"]], ["2026-10-22", "2026-11-19", "2026-12-23"])
+        # POST también rechaza pago no posterior al cierre.
+        self.assertEqual(self.request("POST", "/api/tarjeta-vencimientos",
+                         {"mes": "2027-01", "cierre": "2027-01-23", "vencimiento_pago": "2027-01-20"})[0], 400)
+        self.assertEqual(self.request("PATCH", url, {"cierre": "2026-12-22"}, auth=False)[0], 401)
+
     def test_local_http_roundtrip(self):
         server = make_server("127.0.0.1", 0, self.app)
         worker = threading.Thread(target=server.serve_forever, daemon=True)

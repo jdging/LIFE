@@ -172,6 +172,7 @@ test('every contracted method forwards the exact path and query to the configure
     ['GET', '/api/tarjeta-vencimientos'],
     ['POST', '/api/tarjeta-vencimientos', '{}'],
     ['DELETE', '/api/tarjeta-vencimientos/4'],
+    ['PATCH', '/api/tarjeta-vencimientos/4', '{}'],
   ];
   let calls = 0;
   await withHarness(async () => {
@@ -228,6 +229,8 @@ test('known paths reject wrong methods with Allow; unknown paths stay 404', asyn
     ['/api/fixed/1', 'GET', 'PATCH, DELETE'],
     ['/api/summary', 'POST', 'GET'],
     ['/api/categories', 'POST', 'GET'],
+    ['/api/tarjeta-vencimientos', 'PATCH', 'GET, POST'],
+    ['/api/tarjeta-vencimientos/1', 'GET', 'PATCH, DELETE'],
   ];
   const unknown = [
     '/api/supermercado/productos/0', '/api/supermercado/productos/-1', '/api/supermercado/anything',
@@ -235,7 +238,7 @@ test('known paths reject wrong methods with Allow; unknown paths stay 404', asyn
     '/api/expenses/0', '/api/expenses/1/saldar/x', '/api/expenses/saldar-todas/x', '/api/income/-1', '/api/inventory/0', '/api/inventory/-1',
     '/api/fixed/0/historial', '/api/fixed/1/versions', '/api/fixed/1%2Fhistorial',
     '/api/unknown', '/api',
-    '/api/recetas/0', '/api/recetas/-1', '/api/recetas/2/pasos',
+    '/api/recetas/0', '/api/recetas/-1', '/api/recetas/2/pasos', '/api/tarjeta-vencimientos/0',
   ];
   let calls = 0;
   await withHarness(async () => {

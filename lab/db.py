@@ -3813,6 +3813,73 @@ def set_tarjeta_vencimiento(conn: sqlite3.Connection, mes: str, cierre: str, ven
     return dict(fila)
 
 
+class TarjetaVencimientoConflict(Exception):
+    """La edición chocaría con otro cierre (mismo `mes` derivado o misma
+    fecha de cierre). La API lo traduce a 409."""
+
+
+_TARJETA_UNSET = object()
+
+
+def _validar_fecha_iso(valor, campo: str) -> str:
+    try:
+        fecha = date.fromisoformat(valor)
+        if fecha.isoformat() != valor:
+            raise ValueError
+    except (TypeError, ValueError):
+        raise ValueError(f"{campo} debe ser una fecha ISO 'YYYY-MM-DD' válida.") from None
+    return valor
+
+
+def update_tarjeta_vencimiento(conn: sqlite3.Connection, vencimiento_id: int,
+                               cierre=_TARJETA_UNSET, vencimiento_pago=_TARJETA_UNSET) -> Optional[dict]:
+    """Edita un cierre existente por `id` (mejora Juan 2026-12-03: \"no tiene
+    la opción de editarlo\"). Campo omitido = se conserva; `vencimiento_pago`
+    explícito en `None` lo borra. Si cambia `cierre`, `mes` se recalcula como
+    `cierre[:7]` (la clave interna nunca la elige el usuario).
+
+    Devuelve la fila actualizada o `None` si el id no existe. `ValueError`
+    ante fechas inválidas o pago no posterior al cierre;
+    `TarjetaVencimientoConflict` si el nuevo cierre cae en un mes que ya
+    tiene otro cierre (o es exactamente la fecha de otro cierre).
+    """
+    fila = conn.execute(
+        "SELECT * FROM tarjeta_vencimientos WHERE id = ?", (vencimiento_id,)
+    ).fetchone()
+    if fila is None:
+        return None
+    nuevo_cierre = fila["cierre"] if cierre is _TARJETA_UNSET else _validar_fecha_iso(cierre, "cierre")
+    if vencimiento_pago is _TARJETA_UNSET:
+        nuevo_pago = fila["vencimiento_pago"]
+    elif vencimiento_pago is None:
+        nuevo_pago = None
+    else:
+        nuevo_pago = _validar_fecha_iso(vencimiento_pago, "vencimiento_pago")
+    if nuevo_cierre is None:
+        raise ValueError("cierre es obligatorio para editar un ciclo.")
+    if nuevo_pago is not None and nuevo_pago <= nuevo_cierre:
+        raise ValueError("vencimiento_pago debe ser posterior al cierre.")
+    nuevo_mes = nuevo_cierre[:7]
+    choque = conn.execute(
+        "SELECT id, cierre FROM tarjeta_vencimientos WHERE id <> ? AND (mes = ? OR cierre = ?)",
+        (vencimiento_id, nuevo_mes, nuevo_cierre),
+    ).fetchone()
+    if choque is not None:
+        raise TarjetaVencimientoConflict(
+            f"ya hay otro cierre en {nuevo_mes} (id {choque['id']}, cierre {choque['cierre']})."
+            if choque["cierre"] else
+            f"ya hay una fecha de pago antigua sin cierre confirmado en {nuevo_mes} (id {choque['id']}); confirmala o borrala primero."
+        )
+    conn.execute(
+        "UPDATE tarjeta_vencimientos SET mes = ?, cierre = ?, vencimiento_pago = ? WHERE id = ?",
+        (nuevo_mes, nuevo_cierre, nuevo_pago, vencimiento_id),
+    )
+    conn.commit()
+    return dict(conn.execute(
+        "SELECT * FROM tarjeta_vencimientos WHERE id = ?", (vencimiento_id,)
+    ).fetchone())
+
+
 def eliminar_tarjeta_vencimiento(conn: sqlite3.Connection, vencimiento_id: int) -> bool:
     """Borra un vencimiento. `True` si existía, `False` si no (idempotente,
     sin error -- Lasso puede reintentar un borrado sin chequear primero)."""

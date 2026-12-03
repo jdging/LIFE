@@ -65,7 +65,8 @@ test('cycle selector defaults current and keeps history independent of global ca
   assert.match(h.html(), /octubre-en-noviembre/);
   assert.match(h.html(), /ultimo-dia/);
   assert.doesNotMatch(h.html(), />abierto</);
-  assert.match(h.html(), /independiente del calendario global/);
+  assert.match(h.html(), /Resumen de noviembre/);
+  assert.match(h.html(), /resumen, no del mes calendario/);
   h.run("setCreditoCycle('2026-10-24')");
   assert.match(h.html(), /historico/);
   assert.doesNotMatch(h.html(), /octubre-en-noviembre<\/td>/);
@@ -82,7 +83,7 @@ test('fixed recurring estimates are separate, undated, excluded from dated cycle
     period = {from:'2030-01-01',to:'2030-01-31'}; renderCreditoDetail()`);
   assert.match(h.html(), /Netflix/);
   assert.match(h.html(), /estimad[oa]s?.*sin fecha real de cargo/is);
-  assert.match(h.html(), /Total fechado del ciclo/);
+  assert.match(h.html(), /no suman al total/);
   assert.doesNotMatch(h.html(), /2026-11-01<\/td>/);
 });
 
@@ -113,7 +114,7 @@ test('single save prevents double submit and rerenders unlocked after completion
   resolve(); await first;
   assert.equal(h.run('writePending'), false);
   assert.equal(h.element('global-write').disabled, false);
-  assert.doesNotMatch(h.html(), /disabled/);
+  assert.doesNotMatch(h.run('renderVencimientosAdmin()'), /disabled/);
 });
 
 test('initial second POST failure reads back partial success and exposes recoverable missing close', async () => {
@@ -131,16 +132,22 @@ test('initial second POST failure reads back partial success and exposes recover
   assert.equal(h.run('DATA.tarjetaVencimientos.length'), 1);
   assert.match(h.element('vencimiento-form-error').textContent, /Revisá.*faltante/s);
   assert.match(h.html(), /id="vencimiento-fecha"/);
-  assert.doesNotMatch(h.html(), /disabled/);
+  assert.doesNotMatch(h.run('renderVencimientosAdmin()'), /disabled/);
 });
 
-test('delete rerenders unlocked; older close requires confirmation', async () => {
+test('delete asks inline confirmation (no native confirm) and rerenders unlocked', async () => {
   const h = harness([close('2026-10-24'), close('2026-11-24',2)]);
   let writes=0; h.context.deleteTarjetaVencimientoRequest = async () => {writes++;};
-  h.context.confirm = () => false;
-  await h.run('handleVencimientoDelete(1)'); assert.equal(writes,0);
-  await h.run('handleVencimientoDelete(2)'); assert.equal(writes,1);
-  assert.doesNotMatch(h.html(), /disabled/);
+  h.context.confirm = () => { throw Error('native confirm must not be used'); };
+  h.run('creditoEditar(1)');
+  assert.match(h.html(), /Borrar cierre/);
+  assert.doesNotMatch(h.html(), /Sí, borrar/);
+  h.run('creditoPedirBorrar(1)');
+  assert.match(h.html(), /Sí, borrar el cierre del 24\/10\/2026/);
+  assert.equal(writes,0);
+  await h.run('handleVencimientoDelete(1)'); assert.equal(writes,1);
+  assert.equal(h.run('creditoEditId'), null);
+  assert.doesNotMatch(h.run('renderVencimientosAdmin()'), /disabled/);
 });
 
 test('legacy unconfirmed month can be confirmed without deleting preserved payment', async () => {
@@ -212,4 +219,128 @@ test('duplicate month and invalid onboarding order perform no writes', async () 
   await h.run('handleVencimientoFormInicialSubmit({preventDefault(){}})');
   assert.match(h.element('vencimiento-form-error').textContent,/antes/);
   assert.equal(writes,0);
+});
+
+// ── Rediseño 2026-12-03: edición, nombres de resumen, sugerencias ─────────
+const juan = () => [close('2026-10-22', 1), close('2026-11-19', 2, '2026-12-02'), close('2026-12-23', 3)];
+
+test('Juan real closes: named by closing month, first close is not a broken cycle', () => {
+  const h = harness(juan(), [expense('2026-11-19', 'ultimo-nov'), expense('2026-11-20', 'primero-dic'), expense('2026-10-10', 'viejo')]);
+  h.context.todayLocalISO = () => '2026-12-03';
+  h.run('renderCreditoDetail()');
+  assert.match(h.html(), /Resumen de diciembre/);
+  assert.match(h.html(), /20\/11\/2026 → 23\/12\/2026/);
+  assert.match(h.html(), /cierra en 20 días/);
+  assert.match(h.html(), />primero-dic</);
+  assert.doesNotMatch(h.html(), />ultimo-nov</);
+  assert.match(h.html(), /Vencimiento de pago sin cargar/);
+  assert.doesNotMatch(h.html(), /Inicio desconocido|incompleto|2026-12 ·/);
+  assert.match(h.html(), /Primer cierre cargado · 22\/10\/2026/);
+  assert.doesNotMatch(h.html(), /<option value="2026-10-22"/);
+  assert.match(h.html(), /<option value="sin-asignar"/, 'pre-first-close charge stays reachable');
+  h.run("setCreditoCycle('2026-11-19')");
+  assert.match(h.html(), /Resumen de noviembre/);
+  assert.match(h.html(), /23\/10\/2026 → 19\/11\/2026/);
+  assert.match(h.html(), /Vencimiento de pago: 02\/12\/2026/);
+  assert.match(h.html(), />ultimo-nov</);
+});
+
+test('cycle completeness uses day gap, not consecutive calendar months', () => {
+  const h = harness([close('2026-10-31'), close('2026-12-01', 2)]);
+  assert.equal(h.run("creditCycleForDate('2026-11-15', creditCycles())"), '2026-12-01');
+});
+
+test('add form suggests last close + 1 month with live range preview and pay chip', () => {
+  const h = harness(juan(), [expense('2027-01-04', 'cuota')]);
+  h.context.todayLocalISO = () => '2026-12-03';
+  const admin = h.run('renderVencimientosAdmin()');
+  assert.match(admin, /id="vencimiento-fecha" value="2027-01-23"/);
+  assert.match(admin, /del 24\/12\/2026 al 23\/01\/2027 \(1 cargo/);
+  assert.match(admin, /13 días después del cierre/);
+  h.element('vencimiento-fecha').value = '2027-01-23';
+  h.run("creditoSugerirPago('vencimiento-fecha','vencimiento-pago-fecha')");
+  assert.equal(h.element('vencimiento-pago-fecha').value, '2027-02-05');
+  assert.equal(h.run("creditAddMonth('2027-01-31')"), '2027-02-28');
+});
+
+test('edit sends PATCH with only changed fields and closes the editor', async () => {
+  const h = harness(juan()); const calls = [];
+  h.context.fetch = async (url, options = {}) => { calls.push({ url, method: options.method, body: options.body && JSON.parse(options.body) });
+    return { ok: true, json: async () => ({ vencimiento: {} }) }; };
+  h.run('creditoEditar(3)');
+  assert.match(h.html(), /id="vencimiento-edit-cierre" value="2026-12-23"/);
+  h.element('vencimiento-edit-cierre').value = '2026-12-23';
+  h.element('vencimiento-edit-pago').value = '2027-01-05';
+  await h.run('handleVencimientoEditSubmit({preventDefault(){}}, 3)');
+  assert.deepEqual(calls, [{ url: '/api/tarjeta-vencimientos/3', method: 'PATCH', body: { vencimiento_pago: '2027-01-05' } }]);
+  assert.equal(h.run('creditoEditId'), null);
+});
+
+test('edit validations: payment after close, duplicate month, reorder needs second tap', async () => {
+  const h = harness(juan()); const bodies = [];
+  h.context.patchTarjetaVencimiento = async (id, body) => { bodies.push([id, body]); };
+  const err = () => h.element('vencimiento-form-error').textContent;
+  h.run('creditoEditar(3)');
+  h.element('vencimiento-edit-cierre').value = '2026-12-23';
+  h.element('vencimiento-edit-pago').value = '2026-12-20';
+  await h.run('handleVencimientoEditSubmit({preventDefault(){}}, 3)');
+  assert.match(err(), /después del cierre/);
+  h.element('vencimiento-edit-pago').value = '';
+  h.element('vencimiento-edit-cierre').value = '2026-11-25';
+  await h.run('handleVencimientoEditSubmit({preventDefault(){}}, 3)');
+  assert.match(err(), /Ya hay un cierre en noviembre 2026/);
+  h.run('creditoEditar(1)');
+  h.element('vencimiento-edit-pago').value = '';
+  h.element('vencimiento-edit-cierre').value = '2027-01-10';
+  await h.run('handleVencimientoEditSubmit({preventDefault(){}}, 1)');
+  assert.match(err(), /cambia el orden/);
+  assert.equal(bodies.length, 0);
+  await h.run('handleVencimientoEditSubmit({preventDefault(){}}, 1)');
+  assert.equal(JSON.stringify(bodies), JSON.stringify([[1, { cierre: '2027-01-10' }]]));
+});
+
+test('add on a month that already has a close offers to edit that close', async () => {
+  const h = harness(juan()); let writes = 0;
+  h.context.saveTarjetaVencimiento = async () => { writes++; };
+  h.element('vencimiento-fecha').value = '2026-12-28';
+  await h.run('handleVencimientoFormSubmit({preventDefault(){}})');
+  assert.equal(writes, 0);
+  assert.match(h.element('vencimiento-form-error').innerHTML, /Editar ese cierre/);
+  assert.match(h.element('vencimiento-form-error').innerHTML, /creditoEditar\(3\)/);
+});
+
+test('missing next close shows a reminder banner after the last close passed', () => {
+  const h = harness(juan());
+  h.context.todayLocalISO = () => '2026-12-26';
+  h.run("creditoCycleSelection = ''; renderCreditoDetail()");
+  assert.match(h.html(), /El resumen de diciembre ya cerró el 23\/12\/2026/);
+  assert.match(h.html(), /Cargar próximo cierre/);
+  h.context.todayLocalISO = () => '2026-12-03';
+  h.run('renderCreditoDetail()');
+  assert.doesNotMatch(h.html(), /ya cerró/);
+});
+
+test('review fixes: stale edit id clears, failed save keeps typed draft, lone first close hero', async () => {
+  const h = harness(juan());
+  h.run('creditoEditar(3)');
+  h.run('DATA.tarjetaVencimientos = DATA.tarjetaVencimientos.filter((v) => v.id !== 3); renderCreditoDetail()');
+  assert.equal(h.run('creditoEditId'), null);
+  assert.match(h.html(), /id="vencimiento-fecha"/, 'add form comes back');
+
+  const g = harness(juan());
+  g.context.patchTarjetaVencimiento = async () => { throw Error('ya hay otro cierre'); };
+  g.context.fetch = async () => ({ ok: true, json: async () => ({ vencimientos: juan() }) });
+  g.run('creditoEditar(3)');
+  g.element('vencimiento-edit-cierre').value = '2026-12-23';
+  g.element('vencimiento-edit-pago').value = '2027-01-07';
+  await g.run('handleVencimientoEditSubmit({preventDefault(){}}, 3)');
+  assert.equal(g.run('creditoEditId'), 3);
+  assert.match(g.html(), /id="vencimiento-edit-pago" value="2027-01-07"/);
+  assert.match(g.element('vencimiento-form-error').textContent, /ya hay otro cierre/);
+
+  const k = harness([close('2026-12-23', 5)]);
+  k.context.todayLocalISO = () => '2026-12-03';
+  k.run("creditoCycleSelection = ''; renderCreditoDetail()");
+  assert.match(k.html(), /falta el cierre anterior/);
+  assert.doesNotMatch(k.html(), /cierre en el medio/);
 });
