@@ -75,7 +75,9 @@ test('cycle selector defaults current and keeps history independent of global ca
   h.run("setCreditoCycle('abierto')"); assert.match(h.html(), />abierto</);
 });
 
-test('fixed recurring estimates are separate, undated, excluded from dated cycle total', () => {
+// Juan 2026-12-03: los fijos en crédito SÍ suman al total del resumen (mes
+// del cierre), con desglose cargos + fijos; nunca se inventa una fecha de cargo.
+test('fixed recurring estimates are undated but included in the statement total', () => {
   const h = harness([close('2026-10-24'), close('2026-11-24', 2)], [expense('2026-10-25', 'compra', 10)]);
   h.context.todayLocalISO = () => '2026-11-05';
   h.run(`DATA.fijos = [{id:'1',fijo_grupo_id:'1',nombre:'Netflix',medio_pago:'Crédito',
@@ -83,8 +85,16 @@ test('fixed recurring estimates are separate, undated, excluded from dated cycle
     period = {from:'2030-01-01',to:'2030-01-31'}; renderCreditoDetail()`);
   assert.match(h.html(), /Netflix/);
   assert.match(h.html(), /estimad[oa]s?.*sin fecha real de cargo/is);
-  assert.match(h.html(), /no suman al total/);
+  assert.match(h.html(), /incluidos en el total/);
+  const cargos = h.run("expenseAmount(DATA.gastos[0])");
+  const fijo = h.run("fixedAmount(DATA.fijos[0], '2026-11', personaFiltro)");
+  assert.ok(fijo > 0);
+  assert.match(h.html(), new RegExp(`credito-hero-total">${h.run(`fmtARS(${cargos + fijo})`).replace(/[$.]/g, '\\$&')}<`));
+  assert.match(h.html(), /1 cargo .* \+ 1 fijo estimado/);
   assert.doesNotMatch(h.html(), /2026-11-01<\/td>/);
+  h.run("DATA.gastos.push({...DATA.gastos[0], fecha:'2026-12-01', descripcion_original:'despues'}); setCreditoCycle('abierto')");
+  assert.match(h.html(), />despues</);
+  assert.doesNotMatch(h.html(), /Netflix/, 'no double counting outside a real statement');
 });
 
 test('legacy unconfirmed due date never defines a close', () => {

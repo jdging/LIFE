@@ -3191,7 +3191,16 @@ function creditNavOptions(cycles, labelOf) {
   return opts;
 }
 
-function renderCreditoHero(selected, cycles, total, count) {
+// Juan 2026-12-03: los fijos en crédito SUMAN al total del resumen (como
+// estimación del mes del cierre); el desglose muestra cargos vs. fijos.
+function creditTotalBreakdown(total, count, fixedTotal, fixedCount) {
+  const cargos = `${count} cargo${count === 1 ? '' : 's'} ${fmtARS(total)}`;
+  return fixedCount ? `${cargos} + ${fixedCount} fijo${fixedCount === 1 ? '' : 's'} estimado${fixedCount === 1 ? '' : 's'} ${fmtARS(fixedTotal)}` : cargos;
+}
+function creditFixedTotal(items) {
+  return items.reduce((value, { row, month }) => value + (fixedAmount(row, month, personaFiltro) || 0), 0);
+}
+function renderCreditoHero(selected, cycles, total, count, fixedTotal = 0, fixedCount = 0) {
   const today = todayLocalISO();
   const last = cycles[cycles.length - 1];
   let title, range, status = '', pago = '';
@@ -3227,8 +3236,8 @@ function renderCreditoHero(selected, cycles, total, count) {
       <div class="credito-hero-title">${escapeHtml(title)}</div>
       <div class="credito-hero-range">${escapeHtml(range)}</div>
       <div class="credito-hero-status" aria-live="polite">${escapeHtml(status)}</div>
-      <div class="credito-hero-total">${DATA.loadErrors.gastos ? 'No disponible' : fmtARS(total)}</div>
-      <div class="form-help">${count} cargo${count === 1 ? '' : 's'} con fecha</div>
+      <div class="credito-hero-total">${DATA.loadErrors.gastos ? 'No disponible' : fmtARS(total + fixedTotal)}</div>
+      <div class="form-help">${creditTotalBreakdown(total, count, fixedTotal, fixedCount)}</div>
       ${pago ? `<div class="credito-hero-pago">${pago}</div>` : ''}
     </div>`;
 }
@@ -3244,10 +3253,11 @@ function renderCreditoDetail() {
     fixedItems = creditFixedItems();
     fixedMonth = null;
     const total = rows.reduce((value, row) => value + expenseAmount(row), 0);
+    const fixedTotal = creditFixedTotal(fixedItems);
     hero = `<div class="credito-hero"><div class="credito-hero-title">Crédito del período elegido</div>
       <div class="credito-hero-status">Sin cierres cargados: se agrupa por mes calendario, no por resumen.</div>
-      <div class="credito-hero-total">${DATA.loadErrors.gastos ? 'No disponible' : fmtARS(total)}</div>
-      <div class="form-help">${rows.length} cargo${rows.length === 1 ? '' : 's'} con fecha · Total fechado del período calendario</div></div>`;
+      <div class="credito-hero-total">${DATA.loadErrors.gastos ? 'No disponible' : fmtARS(total + fixedTotal)}</div>
+      <div class="form-help">${creditTotalBreakdown(total, rows.length, fixedTotal, fixedItems.length)}</div></div>`;
   } else {
     const allCredit = applyPersonaFiltro(DATA.gastos.filter((r) => r.medio_pago === 'Crédito'));
     const last = cycles[cycles.length - 1];
@@ -3269,10 +3279,12 @@ function renderCreditoDetail() {
     </div>`;
     rows = allCredit.filter((r, i) => labelOf[i] === creditoCycleSelection);
     const selected = cycles.find((c) => c.label === creditoCycleSelection);
-    fixedMonth = selected ? selected.to.slice(0, 7) : today.slice(0, 7);
-    fixedItems = creditFixedItems([fixedMonth]);
+    // Fijos del mes del cierre; las vistas "Después del…" y "Sin resumen"
+    // no llevan fijos para no contarlos dos veces.
+    fixedMonth = selected && selected.known ? selected.to.slice(0, 7) : null;
+    fixedItems = fixedMonth ? creditFixedItems([fixedMonth]) : [];
     const total = rows.reduce((value, row) => value + expenseAmount(row), 0);
-    hero = renderCreditoHero(selected, cycles, total, rows.length);
+    hero = renderCreditoHero(selected, cycles, total, rows.length, creditFixedTotal(fixedItems), fixedItems.length);
     if (today > last.to) {
       const disabledAttr = !liveMode || writePending ? 'disabled' : '';
       aviso = `<div class="credito-aviso" role="status">El ${escapeHtml(creditCycleName(last).replace('Resumen', 'resumen'))} ya cerró el ${fmtFechaCorta(last.to)}. ¿Cuándo cierra el próximo?
@@ -3289,8 +3301,8 @@ function renderCreditoDetail() {
         <span class="credito-cargo-monto td-amount td-accent">${expenseAmountLabel(r)}</span>
       </li>`).join('')}</ul>` : '<div class="empty-state">Sin cargos con fecha en este resumen.</div>'}
     ${DATA.loadErrors.fijos ? '<p role="alert">Fijos no disponibles.</p>' : ''}
-    ${fixedItems.length ? `<details class="credito-fijos"><summary>Fijos estimados${fixedMonth ? ` de ${escapeHtml(creditMonthName(`${fixedMonth}-01`))}` : ''} (${fixedItems.length}) · no suman al total</summary>
-      <p class="form-help">Estimados, sin fecha real de cargo: referencia mensual, no se asignan a ningún resumen.</p>
+    ${fixedItems.length ? `<details class="credito-fijos"><summary>Fijos estimados${fixedMonth ? ` de ${escapeHtml(creditMonthName(`${fixedMonth}-01`))}` : ''} (${fixedItems.length}) · incluidos en el total</summary>
+      <p class="form-help">Montos mensuales estimados, sin fecha real de cargo; se suman al resumen que cierra en ese mes.</p>
       <ul class="credito-cargos">${fixedItems.map(({ row, month }) => `<li>
         <span class="credito-cargo-fecha">${escapeHtml(month)}</span>
         <span class="credito-cargo-desc">${escapeHtml(row.nombre)} · fijo estimado</span>

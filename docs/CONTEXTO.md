@@ -12,7 +12,7 @@ Validado localmente con SQLite efímera, suites Python/Node y Chromium a 390/128
 
 ## Cierres de tarjeta editables — candidato local en lab/cierres-tarjeta (2026-12-03)
 
-Los cierres se editan por id (`PATCH /api/tarjeta-vencimientos/<id>`, `mes` derivado del cierre en el backend, 409 por mes ocupado, pago debe ser posterior al cierre). El detalle de Crédito muestra primero el resumen elegido ("Resumen de <mes del cierre>", rango, días al cierre, total, vencimiento de pago) con navegación ‹ ›; la gestión de cierres está plegada, con edición inline, borrado con confirmación inline, alta con fecha sugerida (+1 mes) y vista previa del rango. Un ciclo es completo si el cierre anterior está a ≤ 45 días. Aviso cuando pasó el último cierre y falta el próximo. Sin publicar.
+Los cierres se editan por id (`PATCH /api/tarjeta-vencimientos/<id>`, `mes` derivado del cierre en el backend, 409 por mes ocupado, pago debe ser posterior al cierre). El detalle de Crédito muestra primero el resumen elegido ("Resumen de <mes del cierre>", rango, días al cierre, total, vencimiento de pago) con navegación ‹ ›; la gestión de cierres está plegada, con edición inline, borrado con confirmación inline, alta con fecha sugerida (+1 mes) y vista previa del rango. Un ciclo es completo si el cierre anterior está a ≤ 45 días. Aviso cuando pasó el último cierre y falta el próximo. Publicado 2026-12-03 (`e615f4f`). Desde el mismo día, el total del resumen incluye los fijos en crédito estimados del mes del cierre (pedido de Juan), con desglose cargos + fijos.
 
 ## Crédito por cierres reales — candidato local en lab/reinvencion (2026-11-05)
 
