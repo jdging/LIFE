@@ -381,6 +381,7 @@ class _App:
         ("GET", re.compile(r"^/api/arranque$"), "get_arranque"),
         ("PUT", re.compile(r"^/api/arranque/pagos$"), "set_arranque_pagos"),
         ("POST", re.compile(r"^/api/arranque/cierre$"), "cerrar_arranque"),
+        ("POST", re.compile(r"^/api/arranque/reapertura$"), "reabrir_arranque"),
         # --- Telegram (brief S2/S3, T2): rutas internas, no se agregan al
         # proxy de Vercel (middleware.js no se toca).
         ("POST", re.compile(r"^/api/expenses/telegram$"), "create_expense_telegram"),
@@ -1484,11 +1485,50 @@ class _App:
         for clave, pagador in pagos.items():
             if not re.fullmatch(r"[1-9]\d{0,15}", clave) or int(clave) > MAX_SQLITE_ID:
                 return self._error(start_response, 400, "fijo_grupo_id inválido.")
-            if pagador is not None and pagador not in ("JD", "Pinki"):
-                return self._error(start_response, 400, "pagador debe ser 'JD', 'Pinki' o null.")
+            if isinstance(pagador, dict):
+                monto_jd = pagador.get("monto_jd")
+                if set(pagador) != {"monto_jd"} or isinstance(monto_jd, bool) or not isinstance(monto_jd, int) \
+                        or not 0 <= monto_jd <= 10**15:
+                    return self._error(start_response, 400, "entre los dos: {monto_jd: pesos enteros que puso JD}.")
+            elif pagador is not None and pagador not in ("JD", "Pinki"):
+                return self._error(start_response, 400, "pagador debe ser 'JD', 'Pinki', null o {monto_jd}.")
             normalizados[int(clave)] = pagador
         try:
             resultado = db.set_arranque_pagos(conn, mes, normalizados, SERVER_ACTOR)
+        except db.ArranqueConflict as exc:
+            return self._error(start_response, 409, str(exc))
+        except ValueError as exc:
+            return self._error(start_response, 400, str(exc))
+        return self._json(start_response, 200, resultado)
+
+    @staticmethod
+    def _par_arranque(valor):
+        """{deudor, monto} en pesos enteros; monto 0 ⇔ deudor null."""
+        if not isinstance(valor, dict) or set(valor) != {"deudor", "monto"}:
+            return None
+        deudor, monto = valor["deudor"], valor["monto"]
+        if isinstance(monto, bool) or not isinstance(monto, int) or not 0 <= monto <= 10**15:
+            return None
+        if (monto == 0) != (deudor is None) or deudor not in (None, "JD", "Pinki"):
+            return None
+        return (deudor, monto)
+
+    def reabrir_arranque(self, ctx, conn, start_response):
+        data, err = self._parse_json(ctx, start_response)
+        if err is not None:
+            return err
+        if self._unknown_fields(data.keys(), {"mes", "transferencia_hecha", "esperado"}):
+            return self._error(start_response, 400, "campos desconocidos.")
+        mes = data.get("mes")
+        if not _is_iso_month(mes):
+            return self._error(start_response, 400, "mes debe ser 'YYYY-MM' válido.")
+        if not isinstance(data.get("transferencia_hecha"), bool):
+            return self._error(start_response, 400, "transferencia_hecha debe ser true o false.")
+        esperado = self._par_arranque(data.get("esperado"))
+        if esperado is None:
+            return self._error(start_response, 400, "esperado debe ser {deudor, monto} del cierre.")
+        try:
+            resultado = db.reabrir_arranque(conn, mes, SERVER_ACTOR, data["transferencia_hecha"], esperado)
         except db.ArranqueConflict as exc:
             return self._error(start_response, 409, str(exc))
         except ValueError as exc:
@@ -1505,17 +1545,8 @@ class _App:
         if not _is_iso_month(mes):
             return self._error(start_response, 400, "mes debe ser 'YYYY-MM' válido.")
 
-        def par(valor):
-            if not isinstance(valor, dict) or set(valor) != {"deudor", "monto"}:
-                return None
-            deudor, monto = valor["deudor"], valor["monto"]
-            if isinstance(monto, bool) or not isinstance(monto, int) or not 0 <= monto <= 10**15:
-                return None
-            if (monto == 0) != (deudor is None) or deudor not in (None, "JD", "Pinki"):
-                return None
-            return (deudor, monto)
-
-        deuda, transferencia = par(data.get("deuda")), par(data.get("transferencia"))
+        deuda = self._par_arranque(data.get("deuda"))
+        transferencia = self._par_arranque(data.get("transferencia"))
         if deuda is None or transferencia is None:
             return self._error(start_response, 400, "deuda y transferencia deben ser {deudor, monto} en pesos enteros.")
         snapshot = data.get("snapshot")

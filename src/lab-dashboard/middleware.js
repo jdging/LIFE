@@ -158,6 +158,7 @@ const PROXY_ROUTES = [
   { pattern: /^\/api\/arranque$/, methods: ['GET'], query: { GET: { mes: 'month' } }, requiredQuery: ['mes'] },
   { pattern: /^\/api\/arranque\/pagos$/, methods: ['PUT'], query: {} },
   { pattern: /^\/api\/arranque\/cierre$/, methods: ['POST'], query: {} },
+  { pattern: /^\/api\/arranque\/reapertura$/, methods: ['POST'], query: {} },
 ];
 
 const PROXY_SAFE_UPSTREAM_STATUSES = new Set([

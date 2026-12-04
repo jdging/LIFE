@@ -179,6 +179,7 @@ test('every contracted method forwards the exact path and query to the configure
     ['GET', '/api/arranque?mes=2026-12'],
     ['PUT', '/api/arranque/pagos', '{"mes":"2026-12","pagos":{"7":"JD"}}'],
     ['POST', '/api/arranque/cierre', '{}'],
+    ['POST', '/api/arranque/reapertura', '{}'],
   ];
   let calls = 0;
   await withHarness(async () => {
@@ -240,6 +241,7 @@ test('known paths reject wrong methods with Allow; unknown paths stay 404', asyn
     ['/api/arranque', 'POST', 'GET'],
     ['/api/arranque/pagos', 'POST', 'PUT'],
     ['/api/arranque/cierre', 'GET', 'POST'],
+    ['/api/arranque/reapertura', 'GET', 'POST'],
   ];
   const unknown = [
     '/api/supermercado/productos/0', '/api/supermercado/productos/-1', '/api/supermercado/anything',

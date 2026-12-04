@@ -16,7 +16,7 @@ function load(resumen = []) {
   runInNewContext(`${sliceCode}
     this.computeArranqueMes = computeArranqueMes; this.isArranqueFijo = isArranqueFijo;
     this.arranqueProportionInfo = arranqueProportionInfo; this.arranqueIcon = arranqueIcon;
-    this.arranqueDebtPesos = arranqueDebtPesos; this.computeArranqueNeto = computeArranqueNeto;`, ctx);
+    this.arranqueDebtPesos = arranqueDebtPesos; this.computeArranqueNeto = computeArranqueNeto; this.arranquePagoReparto = arranquePagoReparto;`, ctx);
   return ctx;
 }
 const plain = (value) => JSON.parse(JSON.stringify(value));
@@ -91,6 +91,40 @@ test('simetría y saldo cero: pagar cada uno lo suyo no genera transferencia', (
   const n = plain(computeArranqueNeto(r.lines, { 1: 'JD', 2: 'Pinki' }, r.deuda));
   assert.deepEqual(n.neto, { deudor: 'Pinki', acreedor: 'JD', monto: 210 });
   assert.equal(n.pagado.JD - n.parteAsignada.JD, -(n.pagado.Pinki - n.parteAsignada.Pinki));
+});
+
+test('entre los dos: JD pone una parte del alquiler y Pinki el resto', () => {
+  const { computeArranqueMes, computeArranqueNeto, arranquePagoReparto } = load();
+  const r = computeArranqueMes(DIC, null);
+  // Alquiler: JD 1.000.000 + Pinki 460.140; seguro JD; expensas Pinki.
+  const n = plain(computeArranqueNeto(r.lines, { 11: { monto_jd: 1000000 }, 12: 'Pinki', 13: 'JD' }, r.deuda));
+  assert.deepEqual(n.pagado, { JD: 1021335, Pinki: 532784 });
+  assert.deepEqual(n.neto, { deudor: 'JD', acreedor: 'Pinki', monto: 45958 });
+  // "Los dos" arranca con lo que le toca a cada uno: no mueve la cuenta.
+  const neutro = plain(computeArranqueNeto(r.lines, { 11: { monto_jd: r.lines[0].jd }, 12: 'JD', 13: 'JD' }, r.deuda));
+  const soloJd = plain(computeArranqueNeto(r.lines.slice(1), { 12: 'JD', 13: 'JD' }, r.deuda));
+  assert.deepEqual(neutro.neto, soloJd.neto);
+  // Montos inválidos = sin elegir.
+  const line = r.lines[0];
+  for (const bad of [{ monto_jd: -1 }, { monto_jd: 1.5 }, { monto_jd: line.total + 1 }, {}, 'Ambos', null]) {
+    assert.equal(arranquePagoReparto(bad, line), null, JSON.stringify(bad));
+  }
+  assert.deepEqual(plain(arranquePagoReparto({ monto_jd: 0 }, line)), { JD: 0, Pinki: line.total });
+});
+
+test('reabierto con la transferencia hecha: sólo la diferencia', () => {
+  const { computeArranqueMes, computeArranqueNeto } = load();
+  const r = computeArranqueMes(DIC, DEUDA_DIC);
+  const ya = { deudor: 'Pinki', acreedor: 'JD', monto: 796064 };
+  const igual = plain(computeArranqueNeto(r.lines, { 11: 'JD', 12: 'Pinki', 13: 'JD' }, r.deuda, ya));
+  assert.deepEqual(igual.neto, { deudor: null, acreedor: null, monto: 0 });
+  assert.deepEqual(igual.previo, ya);
+  // Corrigen: las expensas las pagó JD → faltan 72.644 de Pinki.
+  const corregido = plain(computeArranqueNeto(r.lines, { 11: 'JD', 12: 'JD', 13: 'JD' }, r.deuda, ya));
+  assert.deepEqual(corregido.neto, { deudor: 'Pinki', acreedor: 'JD', monto: 72644 });
+  // Y si al final Pinki había pagado de más, la diferencia vuelve.
+  const vuelta = plain(computeArranqueNeto(r.lines, { 11: 'JD', 12: 'Pinki', 13: 'Pinki' }, r.deuda, ya));
+  assert.deepEqual(vuelta.neto, { deudor: 'JD', acreedor: 'Pinki', monto: 21335 });
 });
 
 test('sin deuda (o deuda inválida) la deuda es 0', () => {

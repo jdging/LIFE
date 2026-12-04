@@ -180,34 +180,52 @@ function computeArranqueMes(items, debt) {
   return { lines, invalid, total: parte[P1] + parte[P2], parte, deuda };
 }
 
-// Transferencia final. pagos: {fijo_grupo_id: 'JD' | 'Pinki'} (quién pagó
-// cada fijo entero). Sólo cuentan los fijos con pagador: los demás quedan
-// en `pendientes` y el resultado es provisorio. Por cada fijo pagado, cada
-// uno debía su parte: saldo de JD = lo que pagó − su parte. La deuda se suma
-// en la dirección que corresponde. Misma fórmula que
-// db.calcular_transferencia_arranque (el backend la verifica al cerrar).
-function computeArranqueNeto(lines, pagos, deuda) {
+// Cuánto puso cada uno en un fijo según su pago guardado: 'JD' | 'Pinki'
+// (lo pagó entero) | {monto_jd: n} (entre los dos: JD n, Pinki el resto).
+// null = sin elegir o monto inválido (no entra en la cuenta).
+function arranquePagoReparto(value, line) {
+  if (value === P1) return { [P1]: line.total, [P2]: 0 };
+  if (value === P2) return { [P1]: 0, [P2]: line.total };
+  const n = value && typeof value === 'object' ? value.monto_jd : NaN;
+  if (Number.isSafeInteger(n) && n >= 0 && n <= line.total) return { [P1]: n, [P2]: line.total - n };
+  return null;
+}
+
+// Transferencia final. pagos: {fijo_grupo_id: pago} (ver arranquePagoReparto).
+// Sólo cuentan los fijos con pago elegido: los demás quedan en `pendientes`
+// y el resultado es provisorio. Por cada fijo pagado, cada uno debía su
+// parte: saldo de JD = lo que puso − su parte. La deuda se suma en la
+// dirección que corresponde y se descuenta lo ya transferido en un cierre
+// que después se reabrió. Misma fórmula que db.calcular_transferencia_arranque
+// (el backend la verifica al cerrar).
+function computeArranqueNeto(lines, pagos, deuda, yaTransferido = null) {
   const pagado = { [P1]: 0, [P2]: 0 };
   const parteAsignada = { [P1]: 0, [P2]: 0 };
   const pendientes = [];
   lines.forEach((line) => {
-    const pagador = pagos?.[String(line.id)];
-    if (pagador !== P1 && pagador !== P2) { pendientes.push(line); return; }
-    pagado[pagador] += line.total;
+    const reparto = arranquePagoReparto(pagos?.[String(line.id)], line);
+    if (!reparto) { pendientes.push(line); return; }
+    pagado[P1] += reparto[P1];
+    pagado[P2] += reparto[P2];
     parteAsignada[P1] += line.jd;
     parteAsignada[P2] += line.pinki;
   });
   const dir = (saldoJd) => (saldoJd > 0 ? { deudor: P2, acreedor: P1, monto: saldoJd }
     : saldoJd < 0 ? { deudor: P1, acreedor: P2, monto: -saldoJd }
       : { deudor: null, acreedor: null, monto: 0 });
+  const towardJd = (x) => (x?.monto > 0 ? (x.acreedor === P1 ? x.monto : -x.monto) : 0);
   const saldoFijos = pagado[P1] - parteAsignada[P1];
-  const d = deuda?.monto > 0 ? (deuda.acreedor === P1 ? deuda.monto : -deuda.monto) : 0;
+  const d = towardJd(deuda);
+  const ya = towardJd(yaTransferido);
   return {
     pagado, parteAsignada, pendientes,
     asignados: lines.length - pendientes.length,
     completo: lines.length > 0 && pendientes.length === 0,
     fijos: dir(saldoFijos),
-    neto: dir(saldoFijos + d),
+    previo: dir(ya),
+    // Términos con signo hacia JD (para explicar el resultado).
+    terms: { fijos: saldoFijos, deuda: d, previo: -ya },
+    neto: dir(saldoFijos + d - ya),
   };
 }
 
@@ -5318,8 +5336,8 @@ function renderPrintSummary() {
 // reporte; un mes cerrado se muestra siempre desde esa foto.
 const arranqueState = {
   month: null, report: null, loading: false, error: null, generatedAt: null,
-  pagos: {}, pagosPrev: {}, cierre: null,
-  confirming: false, actionError: null,
+  pagos: {}, pagosPrev: {}, cierre: null, yaTransferido: null, reaperturas: [],
+  confirming: false, reopening: false, actionError: null,
 };
 
 function arranqueMonthOptions() {
@@ -5371,8 +5389,16 @@ async function fetchArranquePagos(month) {
 // Un mes cerrado se dibuja desde la foto guardada al cerrar.
 function arranqueReportFromCierre(cierre) {
   const report = cierre.snapshot;
-  const pagos = Object.fromEntries(report.lines.map((line) => [String(line.id), line.pagador]));
+  const pagos = Object.fromEntries(report.lines.map((line) => [String(line.id),
+    line.pagador === 'Ambos' ? { monto_jd: line.pagado_jd } : line.pagador]));
   return { report, pagos, generatedAt: new Date(cierre.cerrado_en) };
+}
+
+// Foto de una línea para el cierre: pagador 'JD' | 'Pinki' | 'Ambos' (+ pagado_jd).
+function arranqueSnapshotLine(line, pago) {
+  const base = { ...line, id: Number(line.id) };
+  if (pago && typeof pago === 'object') return { ...base, pagador: 'Ambos', pagado_jd: pago.monto_jd };
+  return { ...base, pagador: pago };
 }
 
 let arranqueReturnFocus = null;
@@ -5402,8 +5428,8 @@ document.addEventListener('keydown', (event) => {
 async function generateArranque(month) {
   if (writePending || reloadPending) return;
   Object.assign(arranqueState, {
-    month, report: null, loading: true, error: null, confirming: false, actionError: null,
-    pagos: {}, pagosPrev: {}, cierre: null,
+    month, report: null, loading: true, error: null, confirming: false, reopening: false, actionError: null,
+    pagos: {}, pagosPrev: {}, cierre: null, yaTransferido: null, reaperturas: [],
   });
   renderArranque();
   try {
@@ -5421,6 +5447,8 @@ async function generateArranque(month) {
       arranqueState.report = buildArranqueReport(month, debt, carryovers);
       arranqueState.pagos = arranque.pagos;
       arranqueState.pagosPrev = arranque.pagos_mes_anterior || {};
+      arranqueState.yaTransferido = arranque.ya_transferido || null;
+      arranqueState.reaperturas = arranque.reaperturas || [];
       arranqueState.generatedAt = new Date();
     }
   } catch (error) {
@@ -5445,10 +5473,16 @@ const arranqueCls = (name) => (name === P1 ? 'jd' : 'pinki');
 // "$ 414.182 por los fijos + $ 381.882 de deuda" respecto de la dirección
 // del resultado: lo que va en contra se resta.
 function arranqueCalcText(neto, deuda) {
-  const terms = [];
-  if (neto.fijos.monto > 0) terms.push({ sign: neto.fijos.deudor === neto.neto.deudor ? 1 : -1, text: `${fmtPesos(neto.fijos.monto)} por los fijos` });
-  if (deuda.monto > 0) terms.push({ sign: deuda.deudor === neto.neto.deudor ? 1 : -1, text: `${fmtPesos(deuda.monto)} de deuda que ${deuda.deudor} tenía con ${deuda.acreedor}` });
-  if (neto.neto.monto === 0 && terms.length === 2) return `${terms[0].text} y ${terms[1].text}: se cancelan`;
+  const s = Math.sign(neto.neto.deudor === P2 ? 1 : neto.neto.deudor === P1 ? -1 : 0);
+  const labels = {
+    fijos: (v) => `${fmtPesos(v)} por los fijos`,
+    deuda: (v) => `${fmtPesos(v)} de deuda que ${deuda.deudor} tenía con ${deuda.acreedor}`,
+    previo: (v) => `${fmtPesos(v)} que ya se transfirieron en el cierre anterior`,
+  };
+  const terms = Object.entries(neto.terms).filter(([, v]) => v !== 0)
+    .map(([key, v]) => ({ sign: s === 0 ? 1 : Math.sign(v) === s ? 1 : -1, text: labels[key](Math.abs(v)) }))
+    .sort((a, b) => b.sign - a.sign); // primero lo que suma: "X − Y", nunca "− Y + X"
+  if (s === 0 && terms.length > 1) return `${terms.map((t) => t.text).join(' y ')}: se cancelan`;
   return terms.map((term, i) => `${i === 0 ? (term.sign < 0 ? '− ' : '') : (term.sign < 0 ? ' − ' : ' + ')}${term.text}`).join('');
 }
 
@@ -5506,28 +5540,43 @@ function arranqueLedgerHtml(report, neto, closed) {
     <div class="am-block-title">🧮 La cuenta</div>
     <div class="am-ledger-row"><span>🧾 Por los fijos (pagó − le tocaba)</span><span>${neto.asignados ? arrow(neto.fijos) : '—'}</span></div>
     <div class="am-ledger-row am-ledger-debt"><span>⚖️ Deuda pendiente hasta fin de ${escapeHtml(arranqueMesCorto(report.month))}</span><span>${deuda.monto > 0 ? arrow(deuda) : '<strong>no hay</strong>'}</span></div>
-    <div class="am-ledger-row am-ledger-total"><span>Transferencia${neto.pendientes.length ? ' (provisoria)' : ''}</span><span>${neto.asignados ? arrow(neto.neto) : '—'}</span></div>
+    ${neto.previo.monto > 0 ? `<div class="am-ledger-row am-ledger-prev"><span>↩️ Ya transferido en el cierre anterior (se descuenta)</span><span>${arrow(neto.previo)}</span></div>` : ''}
+    <div class="am-ledger-row am-ledger-total"><span>${neto.previo.monto > 0 ? 'Falta transferir' : 'Transferencia'}${neto.pendientes.length ? ' (provisoria)' : ''}</span><span>${neto.asignados ? arrow(neto.neto) : '—'}</span></div>
     ${deuda.monto > 0 ? `<p class="am-hint">${closed ? 'La deuda quedó saldada al cerrar el mes: ya está incluida en la transferencia.' : 'La deuda ya está incluida en la transferencia: al cerrar el mes queda saldada.'}</p>` : ''}
   </section>`;
 }
 
 function arranquePayerCell(line, pagos, interactive) {
   const current = pagos[String(line.id)];
+  const split = current && typeof current === 'object';
+  const reparto = arranquePagoReparto(current, line);
   if (!interactive) {
+    if (split && reparto) {
+      return `<span class="am-payer-chip ambos">◐ ${escapeHtml(P1)} ${fmtPesos(reparto[P1])} + ${escapeHtml(P2)} ${fmtPesos(reparto[P2])}</span>`;
+    }
     return current === P1 || current === P2
       ? `<span class="am-payer-chip ${arranqueCls(current)}">● ${escapeHtml(current)}</span>`
       : '<span class="am-payer-chip none">sin elegir</span>';
   }
   const busy = writePending || reloadPending;
-  return `<span class="am-payer" role="group" aria-label="Quién pagó ${escapeHtml(line.nombre)}">${[P1, P2].map((name) => {
-    const on = current === name;
-    return `<button type="button" class="${arranqueCls(name)}" aria-pressed="${on}" onclick="setArranquePagador(${JSON.stringify(String(line.id)).replace(/"/g, '&quot;')}, '${name}')" ${busy ? 'disabled' : ''}>${escapeHtml(name)}</button>`;
-  }).join('')}</span>`;
+  const gid = JSON.stringify(String(line.id)).replace(/"/g, '&quot;');
+  // "Ambos" = lo pagaron entre los dos (se elige cuánto puso JD).
+  const buttons = [[P1, P1, arranqueCls(P1)], [P2, P2, arranqueCls(P2)], ['Ambos', 'Ambos', 'ambos']].map(([value, label, cls]) => {
+    const on = value === 'Ambos' ? !!split : current === value;
+    return `<button type="button" class="${cls}" aria-pressed="${on}" onclick="setArranquePagador(${gid}, '${value}')" ${busy ? 'disabled' : ''}>${escapeHtml(label)}</button>`;
+  }).join('');
+  const splitBox = split ? `<span class="am-split">
+      <label>${escapeHtml(P1)} puso $ <input type="text" inputmode="numeric" class="am-split-input" value="${escapeHtml(String(current.monto_jd))}"
+        aria-label="Cuánto puso ${escapeHtml(P1)} en ${escapeHtml(line.nombre)}" onchange="setArranqueSplit(${gid}, this.value)" onkeydown="if(event.key==='Enter'){this.blur()}" ${busy ? 'disabled' : ''}></label>
+      <span class="am-muted">${escapeHtml(P2)} ${reparto ? fmtPesos(reparto[P2]) : '—'}</span>
+    </span>` : '';
+  return `<span class="am-payer" role="group" aria-label="Quién pagó ${escapeHtml(line.nombre)}">${buttons}</span>${splitBox}`;
 }
 
-function arranqueSheetHtml(report, generatedAt, { pagos = {}, interactive = false, closed = null } = {}) {
+function arranqueSheetHtml(report, generatedAt, { pagos = {}, interactive = false, closed = null, ya = null, reaperturas = [] } = {}) {
   const { proportion } = report;
-  const neto = computeArranqueNeto(report.lines, pagos, report.deuda);
+  const yaTransferido = closed ? report.ya_transferido : ya;
+  const neto = computeArranqueNeto(report.lines, pagos, report.deuda, yaTransferido);
   const mesTitulo = mesLabel(report.month);
   const generado = generatedAt ? generatedAt.toLocaleString('es-AR', { dateStyle: 'short', timeStyle: 'short' }) : '';
   const notes = [];
@@ -5538,6 +5587,10 @@ function arranqueSheetHtml(report, generatedAt, { pagos = {}, interactive = fals
   }
   if (report.carryovers?.length && report.deuda.monto > 0) {
     notes.push(`⏩ La deuda incluye ${report.carryovers.map((a) => `${fmtPesos(a.monto)} arrastrados del ${escapeHtml(a.fecha.split('-').reverse().join('/'))} (${escapeHtml(a.deudor)} → ${escapeHtml(a.acreedor)})`).join(' y ')}.`);
+  }
+  if (!closed && reaperturas.length) {
+    const last = reaperturas[reaperturas.length - 1];
+    notes.push(`↩️ Este mes se reabrió el ${escapeHtml(new Date(last.reabierto_en).toLocaleDateString('es-AR'))}${neto.previo.monto > 0 ? `: lo ya transferido (${escapeHtml(neto.previo.deudor)} → ${escapeHtml(neto.previo.acreedor)} ${fmtPesos(neto.previo.monto)}) se descuenta y abajo ves sólo lo que falta` : ''}.`);
   }
   if (report.invalid.length) {
     notes.push(`⚠️ Sin reparto válido, no se sumaron: ${report.invalid.map((item) => `${escapeHtml(item.nombre)} (${fmtPesos(item.total)})`).join(', ')}. Revisalos en Fijos.`);
@@ -5560,8 +5613,9 @@ function arranqueSheetHtml(report, generatedAt, { pagos = {}, interactive = fals
         <thead><tr><th>Fijo</th><th class="medio">Medio</th><th class="pago">Pagó</th><th class="num total">Total</th><th class="num jd">Le toca ${escapeHtml(P1)}</th><th class="num pinki">Le toca ${escapeHtml(P2)}</th><th class="num toca">Le toca</th></tr></thead>
         <tbody>${report.lines.map((line) => {
           const pagador = pagos[String(line.id)];
-          const pending = pagador !== P1 && pagador !== P2;
-          return `<tr class="${pending ? 'am-pending' : `am-paid-${arranqueCls(pagador)}`}">
+          const pending = !arranquePagoReparto(pagador, line);
+          const rowCls = pending ? 'am-pending' : typeof pagador === 'object' ? 'am-paid-ambos' : `am-paid-${arranqueCls(pagador)}`;
+          return `<tr class="${rowCls}">
           <td><span class="am-ico">${arranqueIcon(line)}</span>${escapeHtml(line.nombre)}<span class="am-muted">${escapeHtml(repartoLabel(line))}${line.periodicidad === 'bimestral' ? ' · bimestral, mitad por mes' : ''}</span><span class="am-medio-inline">${ARRANQUE_MEDIO_ICON[line.medio_pago] || ''} ${escapeHtml(line.medio_pago)} · <span class="am-nowrap">${fmtPesos(line.total)}</span></span></td>
           <td class="medio"><span class="am-chip-medio">${ARRANQUE_MEDIO_ICON[line.medio_pago] || ''} ${escapeHtml(line.medio_pago)}</span></td>
           <td class="pago">${arranquePayerCell(line, pagos, interactive)}</td>
@@ -5606,7 +5660,7 @@ function arranqueSheetHtml(report, generatedAt, { pagos = {}, interactive = fals
     ${report.lines.length ? arranqueLedgerHtml(report, neto, closed) : ''}
     ${report.lines.length ? bar : ''}
     ${out.length ? `<section class="am-out"><div class="am-block-title">No entran acá</div>${out.join('')}</section>` : ''}
-    <footer class="am-foot">Solo fijos comunes que se pagan por transferencia, débito o efectivo · cada fijo lo paga entero uno de los dos · deuda pendiente hasta fin de ${escapeHtml(arranqueMesCorto(report.month))} · montos redondeados a pesos.</footer>
+    <footer class="am-foot">Fijos comunes pagados por transferencia, débito o efectivo · deuda pendiente hasta fin de ${escapeHtml(arranqueMesCorto(report.month))} · pesos redondeados.</footer>
   </article>`;
 }
 
@@ -5628,7 +5682,10 @@ function renderArranque() {
     preview.innerHTML = `<p class="am-error">${escapeHtml(arranqueState.error)}</p>`;
     printEl.innerHTML = '';
   } else if (report) {
-    const opts = { pagos: arranqueState.pagos, closed: arranqueState.cierre };
+    const opts = {
+      pagos: arranqueState.pagos, closed: arranqueState.cierre,
+      ya: arranqueState.yaTransferido, reaperturas: arranqueState.reaperturas,
+    };
     preview.innerHTML = arranqueSheetHtml(report, arranqueState.generatedAt, { ...opts, interactive: liveMode && !arranqueState.cierre });
     printEl.innerHTML = arranqueSheetHtml(report, arranqueState.generatedAt, { ...opts, interactive: false });
   }
@@ -5645,15 +5702,39 @@ function arranqueCopyablePrev(report) {
   if (!report || arranqueState.cierre) return {};
   const prev = arranqueState.pagosPrev || {};
   return Object.fromEntries(report.lines
-    .filter((line) => !arranqueState.pagos[String(line.id)] && (prev[String(line.id)] === P1 || prev[String(line.id)] === P2))
+    .filter((line) => !arranqueState.pagos[String(line.id)] && arranquePagoReparto(prev[String(line.id)], line))
     .map((line) => [String(line.id), prev[String(line.id)]]));
 }
 
+function arranqueReopenHtml() {
+  const { cierre } = arranqueState;
+  const mes = arranqueMesCorto(cierre.mes);
+  const busy = writePending || reloadPending || !liveMode;
+  const error = arranqueState.actionError ? `<p class="am-error" role="alert">${escapeHtml(arranqueState.actionError)}</p>` : '';
+  if (!arranqueState.reopening) {
+    return `<button type="button" class="fijos-secondary am-saldar-btn" onclick="arranqueState.reopening=true; arranqueState.actionError=null; renderArranque()" ${busy ? 'disabled' : ''}>↩️ Reabrir ${escapeHtml(mes)} para corregir</button>${error}`;
+  }
+  const deuda = cierre.deuda_monto > 0
+    ? ` La deuda de ${fmtPesos(cierre.deuda_monto)} (${escapeHtml(cierre.deuda_deudor)} → ${escapeHtml(cierre.deuda_deudor === P1 ? P2 : P1)}) que se saldó al cerrar vuelve a quedar pendiente.` : '';
+  const choices = cierre.monto > 0
+    ? `<button type="button" class="btn-print" onclick="confirmArranqueReabrir(true)" ${busy ? 'disabled' : ''}>Reabrir · los ${fmtPesos(cierre.monto)} ya se transfirieron</button>
+      <button type="button" class="fijos-secondary" onclick="confirmArranqueReabrir(false)" ${busy ? 'disabled' : ''}>Reabrir · la transferencia NO se hizo</button>`
+    : `<button type="button" class="btn-print" onclick="confirmArranqueReabrir(false)" ${busy ? 'disabled' : ''}>Sí, reabrir</button>`;
+  return `<div class="am-confirm" role="group" aria-label="Reabrir el mes">
+    <p>Al reabrir ${escapeHtml(mes)} podés volver a cambiar quién pagó cada fijo.${deuda}${cierre.monto > 0
+      ? ` Si la transferencia de ${fmtPesos(cierre.monto)} (${escapeHtml(cierre.deudor)} → ${escapeHtml(cierre.deudor === P1 ? P2 : P1)}) ya se hizo, LIFE la descuenta y al volver a cerrar te muestra sólo la diferencia.` : ''}</p>
+    ${choices}
+    <button type="button" class="fijos-secondary" onclick="arranqueState.reopening=false; renderArranque()">Cancelar</button>
+    ${error}
+  </div>`;
+}
+
 function arranqueActionsHtml(report) {
-  if (!report || arranqueState.loading || arranqueState.cierre || !report.lines.length) return '';
+  if (report && !arranqueState.loading && arranqueState.cierre) return arranqueReopenHtml();
+  if (!report || arranqueState.loading || !report.lines.length) return '';
   const error = arranqueState.actionError ? `<p class="am-error" role="alert">${escapeHtml(arranqueState.actionError)}</p>` : '';
   if (!liveMode) return '<p class="am-hint">Para elegir quién pagó y cerrar el mes hace falta la conexión en vivo.</p>';
-  const neto = computeArranqueNeto(report.lines, arranqueState.pagos, report.deuda);
+  const neto = computeArranqueNeto(report.lines, arranqueState.pagos, report.deuda, arranqueState.yaTransferido);
   const busy = writePending || reloadPending;
   const copy = arranqueCopyablePrev(report);
   const copyBtn = Object.keys(copy).length
@@ -5669,7 +5750,7 @@ function arranqueActionsHtml(report) {
   if (arranqueState.confirming) {
     return `<div class="am-confirm" role="group" aria-label="Confirmar cierre del mes">
       <p>${neto.neto.monto > 0
-        ? `¿Confirmás que <strong>${escapeHtml(neto.neto.deudor)} ya le transfirió ${fmtPesos(neto.neto.monto)} a ${escapeHtml(neto.neto.acreedor)}</strong>?`
+        ? `¿Confirmás que <strong>${escapeHtml(neto.neto.deudor)} ya le transfirió ${fmtPesos(neto.neto.monto)} a ${escapeHtml(neto.neto.acreedor)}</strong>${neto.previo.monto > 0 ? ' (además de lo transferido en el cierre anterior)' : ''}?`
         : '¿Confirmás que están a mano?'}
       Al cerrar ${escapeHtml(mes)}${deuda.monto > 0 ? `, la deuda de ${fmtPesos(deuda.monto)} (${escapeHtml(deuda.deudor)} → ${escapeHtml(deuda.acreedor)}) queda saldada porque ya está incluida en la transferencia, y` : ','} quién pagó cada fijo queda guardado: el PDF de este mes se puede volver a bajar igual. No se puede deshacer desde el dashboard.</p>
       <button type="button" class="btn-print" onclick="confirmArranqueCierre()" ${arranqueCanClose(report, neto) ? '' : 'disabled'}>Sí, cerrar ${escapeHtml(mes)}</button>
@@ -5721,9 +5802,33 @@ async function saveArranquePagos(changes) {
   if (conflict) await generateArranque(month);
 }
 
+// Un toque = un fijo; tocar el elegido lo deja sin elegir. "Los dos" arranca
+// con lo que le toca a cada uno (no cambia la cuenta hasta que se corrija).
 function setArranquePagador(groupId, name) {
-  const current = arranqueState.pagos[String(groupId)];
-  return saveArranquePagos({ [String(groupId)]: current === name ? null : name });
+  const key = String(groupId);
+  const current = arranqueState.pagos[key];
+  if (name === 'Ambos') {
+    if (current && typeof current === 'object') return saveArranquePagos({ [key]: null });
+    const line = arranqueState.report?.lines.find((l) => String(l.id) === key);
+    if (!line) return undefined;
+    return saveArranquePagos({ [key]: { monto_jd: line.jd } });
+  }
+  return saveArranquePagos({ [key]: current === name ? null : name });
+}
+
+// Lo que puso JD en un fijo pagado entre los dos (pesos enteros; Pinki el resto).
+function setArranqueSplit(groupId, raw) {
+  const key = String(groupId);
+  const line = arranqueState.report?.lines.find((l) => String(l.id) === key);
+  if (!line) return undefined;
+  const digits = String(raw).replace(/[^0-9]/g, '');
+  const n = digits === '' ? NaN : Number(digits);
+  if (!Number.isSafeInteger(n) || n > line.total) {
+    arranqueState.actionError = `En ${line.nombre}, lo que puso ${P1} tiene que ser un monto entre $ 0 y ${fmtPesos(line.total)}.`;
+    renderArranque();
+    return undefined;
+  }
+  return saveArranquePagos({ [key]: { monto_jd: n } });
 }
 
 function copyArranquePagosPrev() {
@@ -5734,7 +5839,7 @@ function copyArranquePagosPrev() {
 
 async function confirmArranqueCierre() {
   const report = arranqueState.report;
-  const neto = report && computeArranqueNeto(report.lines, arranqueState.pagos, report.deuda);
+  const neto = report && computeArranqueNeto(report.lines, arranqueState.pagos, report.deuda, arranqueState.yaTransferido);
   if (!neto || !arranqueCanClose(report, neto)) return;
   const month = report.month;
   writePending = true;
@@ -5748,8 +5853,9 @@ async function confirmArranqueCierre() {
     // cambió devuelve 409 y no salda nada.
     const snapshot = {
       ...report,
-      lines: report.lines.map((line) => ({ ...line, id: Number(line.id), pagador: arranqueState.pagos[String(line.id)] })),
+      lines: report.lines.map((line) => arranqueSnapshotLine(line, arranqueState.pagos[String(line.id)])),
       neto: neto.neto, fijos: neto.fijos, pagado: neto.pagado,
+      ya_transferido: arranqueState.yaTransferido,
     };
     const { response, result } = await arranqueSend('POST', '/api/arranque/cierre', {
       mes: month,
@@ -5788,6 +5894,38 @@ async function confirmArranqueCierre() {
     updateAvailability();
     renderArranque();
   }
+}
+
+async function confirmArranqueReabrir(transferenciaHecha) {
+  const { cierre } = arranqueState;
+  if (!cierre || writePending || reloadPending || !liveMode) return;
+  const month = cierre.mes;
+  writePending = true;
+  arranqueState.actionError = null;
+  updateAvailability();
+  renderArranque();
+  let committed = false;
+  try {
+    const { response, result } = await arranqueSend('POST', '/api/arranque/reapertura', {
+      mes: month, transferencia_hecha: !!transferenciaHecha,
+      esperado: { deudor: cierre.deudor, monto: cierre.monto },
+    });
+    if (!response.ok || !result || result.mes !== month || result.cierre) {
+      arranqueState.actionError = response.status === 409
+        ? `No se reabrió: ${result?.error || 'algo cambió.'}`
+        : `No se reabrió: HTTP ${response.status}${result?.error ? ` · ${result.error}` : ''}`;
+      return;
+    }
+    committed = true;
+  } catch (error) {
+    arranqueState.actionError = `No se pudo confirmar la reapertura (${error.message}). Volvé a abrir el mes antes de reintentar.`;
+  } finally {
+    writePending = false;
+    updateAvailability();
+    renderArranque();
+  }
+  // La deuda pudo volver: regenerar con datos frescos (también refresca la card).
+  if (committed && arranqueState.month === month) await generateArranque(month);
 }
 
 // @page sin márgenes sólo mientras se imprime el arranque: el resumen viejo
