@@ -337,6 +337,31 @@ CREATE TABLE IF NOT EXISTS deuda_arrastres (
     saldado TEXT,
     created_at TEXT NOT NULL
 );
+
+-- Arranque de mes con pagadores (pedido Juan 2026-12-04): quién pagó cada
+-- fijo común del arranque. Clave por fijo_grupo_id (sobrevive a nuevas
+-- versiones del fijo). Sin fila = todavía nadie. NO son gastos.
+CREATE TABLE IF NOT EXISTS arranque_pagos (
+    mes TEXT NOT NULL,
+    fijo_grupo_id INTEGER NOT NULL,
+    pagador TEXT NOT NULL CHECK (pagador IN ('JD', 'Pinki')),
+    actualizado_en TEXT NOT NULL,
+    PRIMARY KEY (mes, fijo_grupo_id)
+);
+
+-- Cierre del Arranque: foto del reporte (fijos, pagadores, deuda incluida y
+-- transferencia neta) guardada en la misma transacción que salda la deuda.
+-- Un mes cerrado no se recalcula: el PDF sale de la foto.
+CREATE TABLE IF NOT EXISTS arranque_cierres (
+    mes TEXT PRIMARY KEY,
+    cerrado_en TEXT NOT NULL,
+    actor TEXT NOT NULL,
+    deudor TEXT CHECK (deudor IS NULL OR deudor IN ('JD', 'Pinki')),
+    monto INTEGER NOT NULL CHECK (monto >= 0),
+    deuda_deudor TEXT CHECK (deuda_deudor IS NULL OR deuda_deudor IN ('JD', 'Pinki')),
+    deuda_monto INTEGER NOT NULL CHECK (deuda_monto >= 0),
+    snapshot_json TEXT NOT NULL
+);
 """
 
 
@@ -1357,111 +1382,328 @@ def saldar_todas_las_deudas(
             raise ValueError("arrastre debe ser un entero positivo menor que la deuda.")
     conn.execute("BEGIN IMMEDIATE")
     try:
-        if esperado is not None:
-            actual = calcular_deudas_pendientes(conn, hasta_mes=hasta_mes)
-            actual_monto = math.ceil(round(float(actual["monto"] or 0), 6))
-            if (actual["deudor"], actual_monto) != (esperado[0], int(esperado[1])):
-                raise ValueError(
-                    "La deuda cambió desde que se generó el reporte "
-                    f"(ahora {actual['deudor'] or 'nadie'} debe ${actual_monto}). "
-                    "Volvé a generarlo antes de saldar."
+        resultado = _saldar_deudas_en_tx(conn, actor, hasta_mes, esperado, arrastre)
+    except Exception:
+        conn.rollback()
+        raise
+    conn.commit()
+    return resultado
+
+
+# ── ARRANQUE DE MES: pagadores y cierre ───────────────────────────────────
+
+class ArranqueConflict(ValueError):
+    """El arranque cambió (mes cerrado, pagadores o deuda distintos): 409."""
+
+
+_PERSONAS = ("JD", "Pinki")
+
+
+def _mes_anterior(mes: str) -> str:
+    anio, m = int(mes[:4]), int(mes[5:7])
+    return f"{anio - 1}-12" if m == 1 else f"{anio}-{m - 1:02d}"
+
+
+def _pagos_arranque(conn: sqlite3.Connection, mes: str) -> dict:
+    return {
+        str(row["fijo_grupo_id"]): row["pagador"]
+        for row in conn.execute(
+            "SELECT fijo_grupo_id, pagador FROM arranque_pagos WHERE mes = ? ORDER BY fijo_grupo_id",
+            (mes,),
+        )
+    }
+
+
+def _cierre_arranque(conn: sqlite3.Connection, mes: str) -> Optional[dict]:
+    row = conn.execute("SELECT * FROM arranque_cierres WHERE mes = ?", (mes,)).fetchone()
+    if row is None:
+        return None
+    cierre = dict(row)
+    cierre["snapshot"] = json.loads(cierre.pop("snapshot_json"))
+    return cierre
+
+
+def get_arranque(conn: sqlite3.Connection, mes: str) -> dict:
+    """Pagadores del mes (y del anterior, para "igual que el mes pasado") y cierre."""
+    if not _FORMATO_MES.match(mes or ""):
+        raise ValueError("mes debe ser 'YYYY-MM' válido.")
+    return {
+        "mes": mes,
+        "pagos": _pagos_arranque(conn, mes),
+        "pagos_mes_anterior": _pagos_arranque(conn, _mes_anterior(mes)),
+        "cierre": _cierre_arranque(conn, mes),
+    }
+
+
+def set_arranque_pagos(conn: sqlite3.Connection, mes: str, pagos: dict, actor: str) -> dict:
+    """Guarda (o borra con None) quién pagó cada fijo del arranque de `mes`.
+
+    `pagos`: {fijo_grupo_id (int): 'JD' | 'Pinki' | None}. Todo o nada, en
+    una transacción. `ArranqueConflict` si el mes ya está cerrado.
+    """
+    if not _FORMATO_MES.match(mes or ""):
+        raise ValueError("mes debe ser 'YYYY-MM' válido.")
+    if not pagos:
+        raise ValueError("no hay pagadores para guardar.")
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        if conn.execute("SELECT 1 FROM arranque_cierres WHERE mes = ?", (mes,)).fetchone():
+            raise ArranqueConflict("Este mes ya está cerrado: los pagadores no se pueden cambiar.")
+        for grupo_id, pagador in pagos.items():
+            if isinstance(grupo_id, bool) or not isinstance(grupo_id, int) or grupo_id <= 0:
+                raise ValueError("fijo_grupo_id inválido.")
+            if pagador is not None and pagador not in _PERSONAS:
+                raise ValueError("pagador debe ser 'JD', 'Pinki' o null.")
+            existe = conn.execute(
+                "SELECT 1 FROM gastos_fijos WHERE COALESCE(fijo_grupo_id, id) = ? LIMIT 1", (grupo_id,)
+            ).fetchone()
+            if not existe:
+                raise ValueError(f"no existe el fijo {grupo_id}.")
+            antes = conn.execute(
+                "SELECT pagador FROM arranque_pagos WHERE mes = ? AND fijo_grupo_id = ?", (mes, grupo_id)
+            ).fetchone()
+            antes_pagador = antes["pagador"] if antes else None
+            if antes_pagador == pagador:
+                continue
+            if pagador is None:
+                conn.execute("DELETE FROM arranque_pagos WHERE mes = ? AND fijo_grupo_id = ?", (mes, grupo_id))
+            else:
+                conn.execute(
+                    "INSERT INTO arranque_pagos (mes, fijo_grupo_id, pagador, actualizado_en) VALUES (?, ?, ?, ?) "
+                    "ON CONFLICT (mes, fijo_grupo_id) DO UPDATE SET pagador = excluded.pagador, "
+                    "actualizado_en = excluded.actualizado_en",
+                    (mes, grupo_id, pagador, _now()),
                 )
-        if hasta_mes is None:
-            candidatas = conn.execute(
-                "SELECT * FROM gastos WHERE pagado_por IN ('JD', 'Pinki') "
-                "AND saldado IS NULL AND deleted_at IS NULL"
-            ).fetchall()
-        else:
-            candidatas = conn.execute(
-                "SELECT * FROM gastos WHERE pagado_por IN ('JD', 'Pinki') "
-                "AND saldado IS NULL AND deleted_at IS NULL AND fecha <= ?",
-                (_ultimo_dia_mes(hasta_mes),),
-            ).fetchall()
-        cache_proporciones: dict = {}
-        filas = [
-            row for row in candidatas
-            if _pct_contraparte(conn, dict(row), cache_proporciones) > 0
-        ]
-        arrastres = get_arrastres_pendientes(conn, hasta_mes=hasta_mes)
-        if not filas and not arrastres:
-            raise ValueError("No hay deudas pendientes para saldar.")
-
-        total = Decimal(0)
-        for fila in filas:
-            total += _validar_monto_saldable(fila["monto"])
-        if abs(total) > _MAX_MONTO_SALDABLE:
-            raise ValueError("El total acumulado de deudas pendientes excede el límite permitido.")
-
-        snapshots = {row["id"]: json.dumps(dict(row), ensure_ascii=False) for row in filas}
-        ids = list(snapshots.keys())
-        hoy = date.today().isoformat()
-
-        placeholders = ",".join("?" * len(ids))
-        actualizadas_count = conn.execute(
-            f"UPDATE gastos SET saldado = ? WHERE id IN ({placeholders}) AND saldado IS NULL",
-            (hoy, *ids),
-        ).rowcount if ids else 0
-        if actualizadas_count != len(ids):
-            raise ValueError(
-                "Las deudas pendientes cambiaron por otra operación concurrente "
-                "(detectado al aplicar el saldado masivo)."
-            )
-        actualizadas = [
-            dict(conn.execute("SELECT * FROM gastos WHERE id = ?", (gasto_id,)).fetchone())
-            for gasto_id in ids
-        ]
-        for actualizada in actualizadas:
             conn.execute(
-                """
-                INSERT INTO auditoria (tabla, fila_id, accion, actor, antes_json, despues_json, creado_en)
-                VALUES ('gastos', ?, 'saldar', ?, ?, ?, ?)
-                """,
-                (actualizada["id"], actor, snapshots[actualizada["id"]],
-                 json.dumps(actualizada, ensure_ascii=False), _now()),
-            )
-        for previo in arrastres:
-            cursor = conn.execute(
-                "UPDATE deuda_arrastres SET saldado = ? WHERE id = ? AND saldado IS NULL",
-                (hoy, previo["id"]),
-            )
-            if cursor.rowcount != 1:
-                raise ValueError("Las deudas pendientes cambiaron por otra operación concurrente.")
-            conn.execute(
-                """
-                INSERT INTO auditoria (tabla, fila_id, accion, actor, antes_json, despues_json, creado_en)
-                VALUES ('deuda_arrastres', ?, 'saldar', ?, ?, ?, ?)
-                """,
-                (previo["id"], actor, json.dumps(previo, ensure_ascii=False),
-                 json.dumps({**previo, "saldado": hoy}, ensure_ascii=False), _now()),
-            )
-        nuevo_arrastre = None
-        if arrastre is not None and esperado is not None:
-            deudor = esperado[0]
-            acreedor = "JD" if deudor == "Pinki" else "Pinki"
-            fecha = hoy if hasta_mes is None else min(hoy, _ultimo_dia_mes(hasta_mes))
-            def pesos(n: int) -> str:
-                return "$ " + f"{n:,}".replace(",", ".")
-            nota = (f"Resto del Arranque de {hasta_mes or hoy[:7]}: deuda {pesos(int(esperado[1]))}, "
-                    f"compensado {pesos(int(esperado[1]) - arrastre)}")
-            cursor = conn.execute(
-                "INSERT INTO deuda_arrastres (fecha, deudor, acreedor, monto, nota, saldado, created_at) "
-                "VALUES (?, ?, ?, ?, ?, NULL, ?)",
-                (fecha, deudor, acreedor, float(arrastre), nota, _now()),
-            )
-            nuevo_arrastre = dict(conn.execute(
-                "SELECT * FROM deuda_arrastres WHERE id = ?", (cursor.lastrowid,)
-            ).fetchone())
-            conn.execute(
-                """
-                INSERT INTO auditoria (tabla, fila_id, accion, actor, antes_json, despues_json, creado_en)
-                VALUES ('deuda_arrastres', ?, 'crear', ?, NULL, ?, ?)
-                """,
-                (nuevo_arrastre["id"], actor, json.dumps(nuevo_arrastre, ensure_ascii=False), _now()),
+                "INSERT INTO auditoria (tabla, fila_id, accion, actor, antes_json, despues_json, creado_en) "
+                "VALUES ('arranque_pagos', ?, 'pagador', ?, ?, ?, ?)",
+                (grupo_id, actor,
+                 json.dumps({"mes": mes, "pagador": antes_pagador}, ensure_ascii=False),
+                 json.dumps({"mes": mes, "pagador": pagador}, ensure_ascii=False), _now()),
             )
     except Exception:
         conn.rollback()
         raise
     conn.commit()
+    return get_arranque(conn, mes)
+
+
+def _entero_no_negativo(valor) -> bool:
+    return not isinstance(valor, bool) and isinstance(valor, int) and 0 <= valor <= 10**15
+
+
+def calcular_transferencia_arranque(lineas: list, deuda: tuple) -> tuple:
+    """Transferencia neta del arranque (misma fórmula que computeArranqueNeto
+    del dashboard). `lineas`: [{total, jd, pinki, pagador}] en pesos enteros,
+    todas con pagador. `deuda`: (deudor | None, monto entero).
+
+    Cada uno debía su parte (jd / pinki) y pagó los fijos enteros que tiene
+    asignados: saldo_JD = pagado_JD − parte_JD. A eso se suma la deuda (si el
+    acreedor es JD) o se resta (si el deudor es JD). Devuelve (deudor, monto):
+    saldo > 0 → Pinki le transfiere a JD; < 0 → JD a Pinki; 0 → (None, 0).
+    """
+    saldo_jd = sum(l["total"] for l in lineas if l["pagador"] == "JD") - sum(l["jd"] for l in lineas)
+    deudor, monto = deuda
+    if monto:
+        saldo_jd += monto if deudor == "Pinki" else -monto
+    if saldo_jd > 0:
+        return ("Pinki", saldo_jd)
+    if saldo_jd < 0:
+        return ("JD", -saldo_jd)
+    return (None, 0)
+
+
+def cerrar_arranque(
+    conn: sqlite3.Connection, mes: str, actor: str, snapshot: dict,
+    deuda: tuple, transferencia: tuple,
+) -> dict:
+    """Cierra el Arranque de `mes`: la transferencia neta ya se hizo.
+
+    En UNA transacción (`BEGIN IMMEDIATE`):
+      1. 409 si el mes ya está cerrado.
+      2. Valida la foto: cada línea con enteros, jd + pinki = total, y un
+         pagador que coincide con el guardado (otro celular pudo cambiarlo).
+      3. Recalcula la deuda hasta fin de `mes` (pesos enteros hacia arriba):
+         409 si no es la que se mostró (`deuda` = (deudor | None, monto)).
+      4. Recalcula la transferencia con `calcular_transferencia_arranque`:
+         409 si no es la mostrada.
+      5. Salda la deuda incluida (mismo corte y guarda que saldar-todas; sin
+         arrastre, porque la transferencia neta la cubre entera) y guarda la
+         foto en `arranque_cierres`.
+    """
+    if not _FORMATO_MES.match(mes or ""):
+        raise ValueError("mes debe ser 'YYYY-MM' válido.")
+    lineas = snapshot.get("lines") if isinstance(snapshot, dict) else None
+    if not isinstance(lineas, list) or not lineas:
+        raise ValueError("el cierre necesita al menos un fijo.")
+    for linea in lineas:
+        if not isinstance(linea, dict) or not all(_entero_no_negativo(linea.get(k)) for k in ("id", "total", "jd", "pinki")):
+            raise ValueError("cada fijo necesita id, total, jd y pinki en pesos enteros.")
+        if linea["jd"] + linea["pinki"] != linea["total"]:
+            raise ValueError("la parte de cada uno no suma el total del fijo.")
+        if linea.get("pagador") not in _PERSONAS:
+            raise ValueError("falta elegir quién pagó algún fijo.")
+    for par in (deuda, transferencia):
+        if par[1] == 0 and par[0] is not None or par[1] > 0 and par[0] not in _PERSONAS:
+            raise ValueError("deudor y monto inconsistentes.")
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        if conn.execute("SELECT 1 FROM arranque_cierres WHERE mes = ?", (mes,)).fetchone():
+            raise ArranqueConflict("Este mes ya estaba cerrado.")
+        guardados = _pagos_arranque(conn, mes)
+        for linea in lineas:
+            if guardados.get(str(linea["id"])) != linea["pagador"]:
+                raise ArranqueConflict(
+                    "Quién pagó cada fijo cambió (¿desde el otro celular?). Volvé a generar el arranque."
+                )
+        actual = calcular_deudas_pendientes(conn, hasta_mes=mes)
+        actual_monto = math.ceil(round(float(actual["monto"] or 0), 6))
+        actual_deuda = (actual["deudor"] if actual_monto > 0 else None, actual_monto)
+        if actual_deuda != tuple(deuda):
+            raise ArranqueConflict(
+                f"La deuda cambió desde que se generó el arranque (ahora {actual_deuda[0] or 'nadie'} "
+                f"debe ${actual_monto}). Volvé a generarlo."
+            )
+        esperada = calcular_transferencia_arranque(lineas, actual_deuda)
+        if esperada != tuple(transferencia):
+            raise ArranqueConflict("La cuenta no coincide con la transferencia mostrada. Volvé a generar el arranque.")
+        saldado = None
+        if actual_monto > 0:
+            saldado = _saldar_deudas_en_tx(conn, actor, mes, actual_deuda, None)
+        cerrado_en = _now()
+        conn.execute(
+            "INSERT INTO arranque_cierres (mes, cerrado_en, actor, deudor, monto, deuda_deudor, deuda_monto, snapshot_json) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            (mes, cerrado_en, actor, esperada[0], esperada[1], actual_deuda[0], actual_deuda[1],
+             json.dumps(snapshot, ensure_ascii=False)),
+        )
+        conn.execute(
+            "INSERT INTO auditoria (tabla, fila_id, accion, actor, antes_json, despues_json, creado_en) "
+            "VALUES ('arranque_cierres', ?, 'cerrar', ?, NULL, ?, ?)",
+            (int(mes.replace("-", "")), actor, json.dumps({"mes": mes, "deudor": esperada[0], "monto": esperada[1],
+                                "deuda_deudor": actual_deuda[0], "deuda_monto": actual_deuda[1],
+                                "gastos_saldados": [g["id"] for g in (saldado or {}).get("expenses", [])]},
+                               ensure_ascii=False), cerrado_en),
+        )
+    except Exception:
+        conn.rollback()
+        raise
+    conn.commit()
+    cierre = _cierre_arranque(conn, mes)
+    cierre["gastos_saldados"] = saldado["count"] if saldado else 0
+    cierre["arrastres_saldados"] = saldado["carryovers_settled"] if saldado else 0
+    return cierre
+
+
+def _saldar_deudas_en_tx(
+    conn: sqlite3.Connection, actor: str, hasta_mes: Optional[str],
+    esperado: Optional[tuple], arrastre: Optional[int],
+) -> dict:
+    """Cuerpo de `saldar_todas_las_deudas` SIN abrir ni cerrar la transacción:
+    el llamador ya hizo `BEGIN IMMEDIATE` y se encarga de commit/rollback.
+    Lo reusa `cerrar_arranque` para saldar la deuda y guardar el cierre del
+    mes en una sola transacción."""
+    if esperado is not None:
+        actual = calcular_deudas_pendientes(conn, hasta_mes=hasta_mes)
+        actual_monto = math.ceil(round(float(actual["monto"] or 0), 6))
+        if (actual["deudor"], actual_monto) != (esperado[0], int(esperado[1])):
+            raise ValueError(
+                "La deuda cambió desde que se generó el reporte "
+                f"(ahora {actual['deudor'] or 'nadie'} debe ${actual_monto}). "
+                "Volvé a generarlo antes de saldar."
+            )
+    if hasta_mes is None:
+        candidatas = conn.execute(
+            "SELECT * FROM gastos WHERE pagado_por IN ('JD', 'Pinki') "
+            "AND saldado IS NULL AND deleted_at IS NULL"
+        ).fetchall()
+    else:
+        candidatas = conn.execute(
+            "SELECT * FROM gastos WHERE pagado_por IN ('JD', 'Pinki') "
+            "AND saldado IS NULL AND deleted_at IS NULL AND fecha <= ?",
+            (_ultimo_dia_mes(hasta_mes),),
+        ).fetchall()
+    cache_proporciones: dict = {}
+    filas = [
+        row for row in candidatas
+        if _pct_contraparte(conn, dict(row), cache_proporciones) > 0
+    ]
+    arrastres = get_arrastres_pendientes(conn, hasta_mes=hasta_mes)
+    if not filas and not arrastres:
+        raise ValueError("No hay deudas pendientes para saldar.")
+
+    total = Decimal(0)
+    for fila in filas:
+        total += _validar_monto_saldable(fila["monto"])
+    if abs(total) > _MAX_MONTO_SALDABLE:
+        raise ValueError("El total acumulado de deudas pendientes excede el límite permitido.")
+
+    snapshots = {row["id"]: json.dumps(dict(row), ensure_ascii=False) for row in filas}
+    ids = list(snapshots.keys())
+    hoy = date.today().isoformat()
+
+    placeholders = ",".join("?" * len(ids))
+    actualizadas_count = conn.execute(
+        f"UPDATE gastos SET saldado = ? WHERE id IN ({placeholders}) AND saldado IS NULL",
+        (hoy, *ids),
+    ).rowcount if ids else 0
+    if actualizadas_count != len(ids):
+        raise ValueError(
+            "Las deudas pendientes cambiaron por otra operación concurrente "
+            "(detectado al aplicar el saldado masivo)."
+        )
+    actualizadas = [
+        dict(conn.execute("SELECT * FROM gastos WHERE id = ?", (gasto_id,)).fetchone())
+        for gasto_id in ids
+    ]
+    for actualizada in actualizadas:
+        conn.execute(
+            """
+            INSERT INTO auditoria (tabla, fila_id, accion, actor, antes_json, despues_json, creado_en)
+            VALUES ('gastos', ?, 'saldar', ?, ?, ?, ?)
+            """,
+            (actualizada["id"], actor, snapshots[actualizada["id"]],
+             json.dumps(actualizada, ensure_ascii=False), _now()),
+        )
+    for previo in arrastres:
+        cursor = conn.execute(
+            "UPDATE deuda_arrastres SET saldado = ? WHERE id = ? AND saldado IS NULL",
+            (hoy, previo["id"]),
+        )
+        if cursor.rowcount != 1:
+            raise ValueError("Las deudas pendientes cambiaron por otra operación concurrente.")
+        conn.execute(
+            """
+            INSERT INTO auditoria (tabla, fila_id, accion, actor, antes_json, despues_json, creado_en)
+            VALUES ('deuda_arrastres', ?, 'saldar', ?, ?, ?, ?)
+            """,
+            (previo["id"], actor, json.dumps(previo, ensure_ascii=False),
+             json.dumps({**previo, "saldado": hoy}, ensure_ascii=False), _now()),
+        )
+    nuevo_arrastre = None
+    if arrastre is not None and esperado is not None:
+        deudor = esperado[0]
+        acreedor = "JD" if deudor == "Pinki" else "Pinki"
+        fecha = hoy if hasta_mes is None else min(hoy, _ultimo_dia_mes(hasta_mes))
+        def pesos(n: int) -> str:
+            return "$ " + f"{n:,}".replace(",", ".")
+        nota = (f"Resto del Arranque de {hasta_mes or hoy[:7]}: deuda {pesos(int(esperado[1]))}, "
+                f"compensado {pesos(int(esperado[1]) - arrastre)}")
+        cursor = conn.execute(
+            "INSERT INTO deuda_arrastres (fecha, deudor, acreedor, monto, nota, saldado, created_at) "
+            "VALUES (?, ?, ?, ?, ?, NULL, ?)",
+            (fecha, deudor, acreedor, float(arrastre), nota, _now()),
+        )
+        nuevo_arrastre = dict(conn.execute(
+            "SELECT * FROM deuda_arrastres WHERE id = ?", (cursor.lastrowid,)
+        ).fetchone())
+        conn.execute(
+            """
+            INSERT INTO auditoria (tabla, fila_id, accion, actor, antes_json, despues_json, creado_en)
+            VALUES ('deuda_arrastres', ?, 'crear', ?, NULL, ?, ?)
+            """,
+            (nuevo_arrastre["id"], actor, json.dumps(nuevo_arrastre, ensure_ascii=False), _now()),
+        )
     return {
         "expenses": actualizadas, "count": len(actualizadas), "total": float(total),
         "carryovers_settled": len(arrastres), "carryover": nuevo_arrastre,

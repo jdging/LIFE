@@ -16,55 +16,91 @@ function load(resumen = []) {
   runInNewContext(`${sliceCode}
     this.computeArranqueMes = computeArranqueMes; this.isArranqueFijo = isArranqueFijo;
     this.arranqueProportionInfo = arranqueProportionInfo; this.arranqueIcon = arranqueIcon;
-    this.arranqueDebtPesos = arranqueDebtPesos;`, ctx);
+    this.arranqueDebtPesos = arranqueDebtPesos; this.computeArranqueNeto = computeArranqueNeto;`, ctx);
   return ctx;
 }
 const plain = (value) => JSON.parse(JSON.stringify(value));
 const dyn = (nombre, monto, pct1 = 68.6751, medio = 'Transferencia') => ({ nombre, monto, pct1, pct2: 100 - pct1, medio_pago: medio });
 
-test('ejemplo de Juan: JD 100 / Pinki 50 y JD debe 50 → JD 150 / Pinki 0', () => {
-  const { computeArranqueMes } = load();
-  const r = plain(computeArranqueMes([{ nombre: 'x', monto: 150, pct1: 200 / 3, pct2: 100 / 3 }], { deudor: 'JD', acreedor: 'Pinki', monto: 50 }));
-  assert.deepEqual(r.parte, { JD: 100, Pinki: 50 });
-  assert.deepEqual(r.pone, { JD: 150, Pinki: 0 });
-  assert.equal(r.deuda.remanente, 0);
-});
+// Desde 2026-12-04 el arranque ya no asume un pozo común: cada uno paga
+// fijos ENTEROS y computeArranqueNeto calcula la transferencia final.
+const DIC = [
+  { ...dyn('Alquiler', 1460140), id: '11' },
+  { ...dyn('expensas noviembre', 72644), id: '12' },
+  { ...dyn('Seguro casa', 21335, 68.6751, 'Débito'), id: '13' },
+];
+const DEUDA_DIC = { deudor: 'Pinki', acreedor: 'JD', monto: 381881.91 };
 
-test('dic-2026 real: alquiler + expensas + seguro con deuda Pinki → JD', () => {
+test('dic-2026 real: lo que le toca a cada uno', () => {
   const { computeArranqueMes } = load();
-  const r = plain(computeArranqueMes([
-    dyn('Seguro casa', 21335, 68.6751, 'Débito'), dyn('Alquiler', 1460140), dyn('expensas noviembre', 72644),
-  ], { deudor: 'Pinki', acreedor: 'JD', monto: 381881.91 }));
+  const r = plain(computeArranqueMes(DIC, DEUDA_DIC));
   assert.equal(r.total, 1554119);
   assert.deepEqual(r.parte, { JD: 1067293, Pinki: 486826 });
-  assert.deepEqual(r.pone, { JD: 685411, Pinki: 868708 });
-  assert.equal(r.pone.JD + r.pone.Pinki, r.total);
+  assert.deepEqual(r.deuda, { deudor: 'Pinki', acreedor: 'JD', monto: 381882 });
   r.lines.forEach((line) => assert.equal(line.jd + line.pinki, line.total));
 });
 
-test('deuda mayor que la parte del acreedor: acreedor pone 0 y queda remanente', () => {
-  const { computeArranqueMes } = load();
-  const r = plain(computeArranqueMes([{ nombre: 'x', monto: 150, pct1: 200 / 3, pct2: 100 / 3 }], { deudor: 'JD', acreedor: 'Pinki', monto: 80 }));
-  assert.deepEqual(r.pone, { JD: 150, Pinki: 0 });
-  assert.equal(r.deuda.compensado, 50);
-  assert.equal(r.deuda.remanente, 30);
+test('dic-2026 real: JD paga alquiler + seguro, Pinki expensas → Pinki le transfiere 796.064 a JD', () => {
+  const { computeArranqueMes, computeArranqueNeto } = load();
+  const r = computeArranqueMes(DIC, DEUDA_DIC);
+  const n = plain(computeArranqueNeto(r.lines, { 11: 'JD', 12: 'Pinki', 13: 'JD' }, r.deuda));
+  assert.deepEqual(n.pagado, { JD: 1481475, Pinki: 72644 });
+  assert.deepEqual(n.fijos, { deudor: 'Pinki', acreedor: 'JD', monto: 414182 });
+  assert.deepEqual(n.neto, { deudor: 'Pinki', acreedor: 'JD', monto: 796064 });
+  assert.equal(n.completo, true);
+  // Con la deuda ya saldada antes (como hicieron en diciembre): sólo los fijos.
+  const sinDeuda = computeArranqueMes(DIC, null);
+  assert.equal(computeArranqueNeto(sinDeuda.lines, { 11: 'JD', 12: 'Pinki', 13: 'JD' }, sinDeuda.deuda).neto.monto, 414182);
 });
 
-test('sin deuda (o deuda inválida) los aportes son la parte proporcional', () => {
+test('la transferencia se da vuelta si Pinki paga lo grande', () => {
+  const { computeArranqueMes, computeArranqueNeto } = load();
+  const r = computeArranqueMes(DIC, DEUDA_DIC);
+  const n = plain(computeArranqueNeto(r.lines, { 11: 'Pinki', 12: 'Pinki', 13: 'JD' }, r.deuda));
+  assert.deepEqual(n.fijos, { deudor: 'JD', acreedor: 'Pinki', monto: 1045958 });
+  assert.deepEqual(n.neto, { deudor: 'JD', acreedor: 'Pinki', monto: 664076 });
+});
+
+test('fijo sin elegir: provisorio y no entra en la cuenta', () => {
+  const { computeArranqueMes, computeArranqueNeto } = load();
+  const r = computeArranqueMes(DIC, DEUDA_DIC);
+  const n = plain(computeArranqueNeto(r.lines, { 12: 'Pinki', 13: 'JD' }, r.deuda));
+  assert.equal(n.completo, false);
+  assert.deepEqual(n.pendientes.map((l) => l.nombre), ['Alquiler']);
+  assert.deepEqual(n.fijos, { deudor: 'JD', acreedor: 'Pinki', monto: 43205 });
+  assert.deepEqual(n.neto, { deudor: 'Pinki', acreedor: 'JD', monto: 338677 });
+  const vacio = plain(computeArranqueNeto(r.lines, {}, r.deuda));
+  assert.equal(vacio.asignados, 0);
+  assert.equal(vacio.completo, false);
+});
+
+test('a mano: la deuda compensa justo los fijos', () => {
+  const { computeArranqueMes, computeArranqueNeto } = load();
+  const r = computeArranqueMes([{ id: '1', nombre: 'x', monto: 100, pct1: 50, pct2: 50 }], { deudor: 'JD', acreedor: 'Pinki', monto: 50 });
+  const n = plain(computeArranqueNeto(r.lines, { 1: 'JD' }, r.deuda));
+  assert.deepEqual(n.neto, { deudor: null, acreedor: null, monto: 0 });
+  assert.equal(n.completo, true);
+});
+
+test('simetría y saldo cero: pagar cada uno lo suyo no genera transferencia', () => {
+  const { computeArranqueMes, computeArranqueNeto } = load();
+  const r = computeArranqueMes([
+    { id: '1', nombre: 'a', monto: 700, pct1: 70, pct2: 30 }, { id: '2', nombre: 'b', monto: 300, pct1: 0, pct2: 100 },
+  ], null);
+  // JD paga a (700, le tocan 490 + 0), Pinki paga b (300, le tocan 210 + 300).
+  const n = plain(computeArranqueNeto(r.lines, { 1: 'JD', 2: 'Pinki' }, r.deuda));
+  assert.deepEqual(n.neto, { deudor: 'Pinki', acreedor: 'JD', monto: 210 });
+  assert.equal(n.pagado.JD - n.parteAsignada.JD, -(n.pagado.Pinki - n.parteAsignada.Pinki));
+});
+
+test('sin deuda (o deuda inválida) la deuda es 0', () => {
   const { computeArranqueMes } = load();
   const items = [dyn('Alquiler', 1000, 70)];
   for (const debt of [null, { deudor: null, acreedor: null, monto: 0 }, { deudor: 'JD', acreedor: 'JD', monto: 5 }]) {
     const r = plain(computeArranqueMes(items, debt));
-    assert.deepEqual(r.pone, { JD: 700, Pinki: 300 });
+    assert.deepEqual(r.parte, { JD: 700, Pinki: 300 });
     assert.equal(r.deuda.monto, 0);
   }
-});
-
-test('simetría: deudor JD vs deudor Pinki', () => {
-  const { computeArranqueMes } = load();
-  const items = [{ nombre: 'x', monto: 1000, pct1: 50, pct2: 50 }];
-  assert.deepEqual(plain(computeArranqueMes(items, { deudor: 'JD', acreedor: 'Pinki', monto: 100 }).pone), { JD: 600, Pinki: 400 });
-  assert.deepEqual(plain(computeArranqueMes(items, { deudor: 'Pinki', acreedor: 'JD', monto: 100 }).pone), { JD: 400, Pinki: 600 });
 });
 
 test('reparto inválido no se suma en silencio', () => {
@@ -78,8 +114,9 @@ test('centavos: cada fila y el total cierran exacto en pesos', () => {
   const { computeArranqueMes } = load();
   const r = plain(computeArranqueMes([dyn('a', 115997.54, 33.3333), dyn('b', 0.5, 50), dyn('c', 99.49, 70.1)], { deudor: 'JD', acreedor: 'Pinki', monto: 10.5 }));
   r.lines.forEach((line) => assert.equal(line.jd + line.pinki, line.total));
-  assert.equal(r.pone.JD + r.pone.Pinki, r.total);
-  assert.ok(Object.values(r.pone).every(Number.isInteger));
+  assert.equal(r.parte.JD + r.parte.Pinki, r.total);
+  assert.ok(Object.values(r.parte).every(Number.isInteger));
+  assert.equal(r.deuda.monto, 11, 'deuda en pesos hacia arriba');
 });
 
 test('qué fijos entran: sólo Común y transferencia/efectivo/débito', () => {
@@ -111,7 +148,7 @@ test('deuda en pesos hacia arriba: los centavos no desaparecen', () => {
   assert.equal(arranqueDebtPesos(0), 0);
   assert.equal(arranqueDebtPesos(-5), 0);
   const r = plain(computeArranqueMes([{ nombre: 'x', monto: 100, pct1: 50, pct2: 50 }], { deudor: 'JD', acreedor: 'Pinki', monto: 0.3 }));
-  assert.deepEqual(r.pone, { JD: 51, Pinki: 49 });
+  assert.equal(r.deuda.monto, 1);
 });
 
 test('íconos por fijo', () => {
@@ -129,7 +166,7 @@ test('el botón de Gastos abre el Arranque y la hoja imprimible existe', () => {
   assert.match(html, /printGastosResumen\(\)/, 'el resumen viejo sigue accesible como link secundario');
   const css = readFileSync(new URL('../style.css', import.meta.url), 'utf8');
   assert.match(css, /print-color-adjust:\s*exact/);
-  assert.match(source, /if \(report\.deuda\.remanente > 0\) query\.set\('arrastre_monto'/, 'compensación parcial deja el resto como deuda arrastrada');
-  assert.match(source, /hasta_mes: report\.month, esperado_deudor: report\.deuda\.deudor, esperado_monto:/,
-    'saldar desde el arranque corta en el mes y exige la deuda que se mostró');
+  assert.doesNotMatch(source, /arrastre_monto/, 'el arranque ya no deja arrastres: la transferencia neta cubre toda la deuda');
+  assert.match(source, /arranqueSend\('POST', '\/api\/arranque\/cierre'/, 'el saldado va atado al cierre del mes');
+  assert.doesNotMatch(source, /Ya pusimos la plata/, 'no queda el botón que saldaba sin transferencia');
 });

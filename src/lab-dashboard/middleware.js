@@ -155,6 +155,9 @@ const PROXY_ROUTES = [
   { pattern: /^\/api\/categories$/, methods: ['GET'], query: { GET: { tipo: 'tipo' } } },
   { pattern: /^\/api\/tarjeta-vencimientos$/, methods: ['GET', 'POST'], query: {} },
   { pattern: /^\/api\/tarjeta-vencimientos\/[1-9]\d*$/, methods: ['PATCH', 'DELETE'], query: {} },
+  { pattern: /^\/api\/arranque$/, methods: ['GET'], query: { GET: { mes: 'month' } }, requiredQuery: ['mes'] },
+  { pattern: /^\/api\/arranque\/pagos$/, methods: ['PUT'], query: {} },
+  { pattern: /^\/api\/arranque\/cierre$/, methods: ['POST'], query: {} },
 ];
 
 const PROXY_SAFE_UPSTREAM_STATUSES = new Set([
@@ -397,7 +400,7 @@ async function handleApiProxy(request, url, pathname) {
     return jsonResponse(400, { error: 'invalid_query' });
   }
 
-  const isWrite = request.method === 'POST' || request.method === 'PATCH' || request.method === 'DELETE';
+  const isWrite = request.method === 'POST' || request.method === 'PATCH' || request.method === 'PUT' || request.method === 'DELETE';
   const origin = request.headers.get('origin');
   if (origin && !isExactOriginMatch(origin, url)) {
     return jsonResponse(403, { error: 'origin_rejected' });

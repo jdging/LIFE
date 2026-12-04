@@ -21,7 +21,7 @@ function apiRequest(path = '/api/health', options = {}) {
   const headers = new Headers(options.headers);
   if (options.cookie !== null) headers.set('cookie', options.cookie || sessionCookie());
   if (options.body !== undefined && !headers.has('content-type')) headers.set('content-type', 'application/json');
-  if (['POST', 'PATCH', 'DELETE'].includes(options.method) && options.origin !== null && !headers.has('origin')) {
+  if (['POST', 'PATCH', 'PUT', 'DELETE'].includes(options.method) && options.origin !== null && !headers.has('origin')) {
     headers.set('origin', SITE_URL);
   }
   return new Request(`${SITE_URL}${path}`, {
@@ -176,6 +176,9 @@ test('every contracted method forwards the exact path and query to the configure
     ['POST', '/api/tarjeta-vencimientos', '{}'],
     ['DELETE', '/api/tarjeta-vencimientos/4'],
     ['PATCH', '/api/tarjeta-vencimientos/4', '{}'],
+    ['GET', '/api/arranque?mes=2026-12'],
+    ['PUT', '/api/arranque/pagos', '{"mes":"2026-12","pagos":{"7":"JD"}}'],
+    ['POST', '/api/arranque/cierre', '{}'],
   ];
   let calls = 0;
   await withHarness(async () => {
@@ -234,6 +237,9 @@ test('known paths reject wrong methods with Allow; unknown paths stay 404', asyn
     ['/api/categories', 'POST', 'GET'],
     ['/api/tarjeta-vencimientos', 'PATCH', 'GET, POST'],
     ['/api/tarjeta-vencimientos/1', 'GET', 'PATCH, DELETE'],
+    ['/api/arranque', 'POST', 'GET'],
+    ['/api/arranque/pagos', 'POST', 'PUT'],
+    ['/api/arranque/cierre', 'GET', 'POST'],
   ];
   const unknown = [
     '/api/supermercado/productos/0', '/api/supermercado/productos/-1', '/api/supermercado/anything',
@@ -282,6 +288,7 @@ test('query whitelist validates names, multiplicity, dates, and method scope', a
     '/api/expenses/saldar-todas?hasta_mes=2026-13', '/api/expenses/saldar-todas?hasta_mes=2026-12&hasta_mes=2027-01',
     '/api/expenses/saldar-todas?esperado_deudor=Comun', '/api/expenses/saldar-todas?esperado_monto=0',
     '/api/expenses/saldar-todas?esperado_monto=12.5', '/api/expenses/saldar-todas?arrastre_monto=-1',
+    '/api/arranque', '/api/arranque?mes=2026-13', '/api/arranque?mes=2026-12&mes=2027-01', '/api/arranque?mes=2026-12&x=1',
   ];
   let calls = 0;
   await withHarness(async () => {
@@ -310,6 +317,13 @@ test('writes require exact Origin; caller credentials and identity headers are n
     ]) {
       const response = await middleware(apiRequest('/api/expenses', {
         method: 'POST', body: '{}', origin: null, headers,
+      }));
+      assert.equal(response.status, 403);
+    }
+    // PUT (pagadores del Arranque) también es escritura: sin Origin exacto, 403.
+    for (const headers of [{}, { origin: 'https://other.example.test' }]) {
+      const response = await middleware(apiRequest('/api/arranque/pagos', {
+        method: 'PUT', body: '{}', origin: null, headers,
       }));
       assert.equal(response.status, 403);
     }

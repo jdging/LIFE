@@ -378,6 +378,9 @@ class _App:
         ("POST", re.compile(r"^/api/tarjeta-vencimientos$"), "create_tarjeta_vencimiento"),
         ("PATCH", re.compile(r"^/api/tarjeta-vencimientos/(?P<id>\d+)$"), "update_tarjeta_vencimiento"),
         ("DELETE", re.compile(r"^/api/tarjeta-vencimientos/(?P<id>\d+)$"), "delete_tarjeta_vencimiento"),
+        ("GET", re.compile(r"^/api/arranque$"), "get_arranque"),
+        ("PUT", re.compile(r"^/api/arranque/pagos$"), "set_arranque_pagos"),
+        ("POST", re.compile(r"^/api/arranque/cierre$"), "cerrar_arranque"),
         # --- Telegram (brief S2/S3, T2): rutas internas, no se agregan al
         # proxy de Vercel (middleware.js no se toca).
         ("POST", re.compile(r"^/api/expenses/telegram$"), "create_expense_telegram"),
@@ -398,6 +401,7 @@ class _App:
         "fixed_range": {"fromISO", "toISO"}, "summary": {"month"},
         "saldar_todas_expenses": {"hasta_mes", "esperado_deudor", "esperado_monto", "arrastre_monto"},
         "list_categories": {"tipo"},
+        "get_arranque": {"mes"},
         "comprobantes_dedupe": {"hash", "monto", "fecha", "comercio", "nro_operacion"},
         "get_telegram_borrador": {"chat", "usuario"},
         "set_telegram_borrador": {"chat", "usuario"},
@@ -1453,6 +1457,77 @@ class _App:
         if not existia:
             return self._error(start_response, 404, f"no existe vencimiento id={vencimiento_id}.")
         return self._json(start_response, 200, {"deleted": True})
+
+    # --- Arranque de mes: quién pagó cada fijo y cierre -------------------
+    # Pedido Juan 2026-12-04: cada uno paga fijos enteros; el arranque guarda
+    # quién pagó cada uno y, al cerrar, salda la deuda incluida en la
+    # transferencia neta y guarda una foto del reporte (ver db.cerrar_arranque).
+
+    def get_arranque(self, ctx, conn, start_response):
+        mes = ctx.query_param("mes")
+        if not _is_iso_month(mes):
+            return self._error(start_response, 400, "mes debe ser 'YYYY-MM' válido.")
+        return self._json(start_response, 200, db.get_arranque(conn, mes))
+
+    def set_arranque_pagos(self, ctx, conn, start_response):
+        data, err = self._parse_json(ctx, start_response)
+        if err is not None:
+            return err
+        if self._unknown_fields(data.keys(), {"mes", "pagos"}):
+            return self._error(start_response, 400, "campos desconocidos.")
+        mes, pagos = data.get("mes"), data.get("pagos")
+        if not _is_iso_month(mes):
+            return self._error(start_response, 400, "mes debe ser 'YYYY-MM' válido.")
+        if not isinstance(pagos, dict) or not 0 < len(pagos) <= 50:
+            return self._error(start_response, 400, "pagos debe ser un objeto {fijo_grupo_id: 'JD'|'Pinki'|null}.")
+        normalizados = {}
+        for clave, pagador in pagos.items():
+            if not re.fullmatch(r"[1-9]\d{0,15}", clave) or int(clave) > MAX_SQLITE_ID:
+                return self._error(start_response, 400, "fijo_grupo_id inválido.")
+            if pagador is not None and pagador not in ("JD", "Pinki"):
+                return self._error(start_response, 400, "pagador debe ser 'JD', 'Pinki' o null.")
+            normalizados[int(clave)] = pagador
+        try:
+            resultado = db.set_arranque_pagos(conn, mes, normalizados, SERVER_ACTOR)
+        except db.ArranqueConflict as exc:
+            return self._error(start_response, 409, str(exc))
+        except ValueError as exc:
+            return self._error(start_response, 400, str(exc))
+        return self._json(start_response, 200, resultado)
+
+    def cerrar_arranque(self, ctx, conn, start_response):
+        data, err = self._parse_json(ctx, start_response)
+        if err is not None:
+            return err
+        if self._unknown_fields(data.keys(), {"mes", "deuda", "transferencia", "snapshot"}):
+            return self._error(start_response, 400, "campos desconocidos.")
+        mes = data.get("mes")
+        if not _is_iso_month(mes):
+            return self._error(start_response, 400, "mes debe ser 'YYYY-MM' válido.")
+
+        def par(valor):
+            if not isinstance(valor, dict) or set(valor) != {"deudor", "monto"}:
+                return None
+            deudor, monto = valor["deudor"], valor["monto"]
+            if isinstance(monto, bool) or not isinstance(monto, int) or not 0 <= monto <= 10**15:
+                return None
+            if (monto == 0) != (deudor is None) or deudor not in (None, "JD", "Pinki"):
+                return None
+            return (deudor, monto)
+
+        deuda, transferencia = par(data.get("deuda")), par(data.get("transferencia"))
+        if deuda is None or transferencia is None:
+            return self._error(start_response, 400, "deuda y transferencia deben ser {deudor, monto} en pesos enteros.")
+        snapshot = data.get("snapshot")
+        if not isinstance(snapshot, dict):
+            return self._error(start_response, 400, "snapshot debe ser un objeto.")
+        try:
+            cierre = db.cerrar_arranque(conn, mes, SERVER_ACTOR, snapshot, deuda, transferencia)
+        except db.ArranqueConflict as exc:
+            return self._error(start_response, 409, str(exc))
+        except ValueError as exc:
+            return self._error(start_response, 400, str(exc))
+        return self._json(start_response, 201, {"cierre": cierre})
 
     # --- Telegram (brief S2/S3, T2) -----------------------------------------
     #
