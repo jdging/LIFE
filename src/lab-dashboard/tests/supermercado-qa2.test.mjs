@@ -212,9 +212,9 @@ test('clean stock blur keeps the next input and History action mounted through v
   first.value = '1';
   vm.runInContext('handleSuperStockInput({ target: document.getElementById("super-stock-1") }, 1)', context);
   await vm.runInContext('saveSuperStock(1)', context);
-  assert.match(element('super-stock-status-1').innerHTML, /Guardado y verificado/);
+  assert.match(element('super-stock-status-1').innerHTML, /✓ Guardado/);
   assert.equal(element('super-stock-1'), first);
-  assert.match(element('supermercado-content').querySelectorAll('.super-item')[0].main.innerHTML, /Actual: 1 L/);
+  assert.match(element('supermercado-content').querySelectorAll('.super-item')[0].main.innerHTML, /Hay 1 de 5 L/);
 
   first.focus();
   first.blur();
@@ -229,7 +229,7 @@ test('clean stock blur keeps the next input and History action mounted through v
   assert.equal(requests.length, 2);
   assert.equal(JSON.parse(requests[1].options.body).stock_actual, 2);
   assert.equal(element('super-stock-2'), second);
-  assert.match(element('supermercado-content').querySelectorAll('.super-item')[1].main.innerHTML, /Actual: 2 L/);
+  assert.match(element('supermercado-content').querySelectorAll('.super-item')[1].main.innerHTML, /Hay 2 de 5 L/);
 
   first.focus();
   first.blur();
@@ -264,7 +264,7 @@ test('late GET updates row metadata and regroups articles without losing a long 
   assert.equal(second.value, '123456');
   assert.equal(second.selectionStart, 3);
   assert.equal(document.activeElement, second);
-  assert.match(content.querySelectorAll('.super-item').find(article => article.dataset.superProductId === '1').main.innerHTML, /Actual: 4 L/);
+  assert.match(content.querySelectorAll('.super-item').find(article => article.dataset.superProductId === '1').main.innerHTML, /Hay 4 de 5 L/);
   assert.equal(content.querySelectorAll('.super-group').length, 2);
   assert.equal(content.querySelectorAll('.super-item').length, 2, 'la reagrupación no duplica productos');
   assert.equal(requests.length, 0, 'el GET tardío y la reagrupación no publican el borrador');
@@ -335,7 +335,7 @@ test('clean saved draft adopts external value and version without replacing focu
   await vm.runInContext('saveSuperStock(7)', context);
   assert.equal(requests.length, 2);
   assert.equal(JSON.parse(requests[1].options.body).expected_version, 3);
-  assert.match(element('super-stock-status-7').innerHTML, /Guardado y verificado/);
+  assert.match(element('super-stock-status-7').innerHTML, /✓ Guardado/);
 });
 
 test('deleted clean draft is removed while deleted dirty draft stays as a conflict', async () => {
@@ -366,7 +366,7 @@ test('grouping preserves server order, search grouping, escaped names, zero desi
   assert.ok(rendered.indexOf('Lácteos') < rendered.indexOf('Sin categoría'));
   assert.match(rendered, /&lt;script&gt;/);
   assert.doesNotMatch(rendered, /<script>/);
-  assert.match(rendered, /Deseado 0 · hay 3 L; excedente/);
+  assert.match(rendered, /Hay 3 L · sin deseado/);
   assert.match(rendered, /Vacío/);
   element('supermercado-search').value = 'extra';
   vm.runInContext('renderSupermercadoList()', context);
@@ -379,17 +379,23 @@ test('grouping preserves server order, search grouping, escaped names, zero desi
   assert.doesNotMatch(html, />Actualizar stock<|>Guardar stock</);
 });
 
-test('count charts and product coverage never add incompatible units', async () => {
+test('resumen y filas nunca suman unidades distintas; Estado general ya no existe', async () => {
+  // Rediseño UX 2026-12: el bloque «Estado general» (gráficos con cobertura
+  // promedio) se reemplazó por la línea de resumen + filtros por estado.
   const rows = [product(1, 0, 2), { ...product(2, 1, 4), unidad: 'kg' }, { ...product(3, 6, 0, null), unidad: 'u' }];
   const { context, element } = harness({ reads: [snapshot(rows)] });
   await vm.runInContext('ensureComprasLoaded()', context);
-  const chart = element('supermercado-general-chart').innerHTML;
-  assert.match(chart, /1 de 3 productos a comprar|2 de 3 productos a comprar/);
-  assert.match(chart, /Cobertura promedio por producto/);
-  assert.match(chart, /No se suman cantidades de distintas unidades/);
-  assert.match(element('supermercado-content').innerHTML, /Faltan 2 L/);
-  assert.match(element('supermercado-content').innerHTML, /Faltan 3 kg/);
-  assert.match(element('supermercado-category-summary').innerHTML, /Sin categoría/);
+  assert.match(element('supermercado-summary').textContent, /3 productos · 2 a comprar · 1 vacíos · 1 reponer · 1 OK/);
+  assert.doesNotMatch(html, /supermercado-general-chart|Estado general/);
+  const content = element('supermercado-content').innerHTML;
+  assert.match(content, /Hay 0 de 2 L/);
+  assert.match(content, /Hay 1 de 4 kg/);
+  assert.match(content, /Hay 6 u · sin deseado/);
+  assert.equal(vm.runInContext('superMode', context), 'comprar', 'con faltantes abre en Comprar');
+  assert.equal(element('supermercado-filters').innerHTML, '', 'Comprar no muestra filtros de recuento');
+  vm.runInContext("setSuperMode('revisar')", context);
+  assert.match(element('supermercado-filters').innerHTML, /Faltan 2/);
+  assert.match(element('supermercado-filters').innerHTML, /Vacíos 1/);
 });
 
 test('history uses audit snapshots, older cursor, X/Escape close, focus return and ignores late requests', async () => {
@@ -438,7 +444,7 @@ test('stock auto save coalesces an edit made during PATCH and verifies each read
   assert.equal(requests.length, 2);
   assert.deepEqual(requests.map(call => JSON.parse(call.options.body).expected_version), [1, 2]);
   assert.deepEqual(requests.map(call => JSON.parse(call.options.body).stock_actual), [2, 3]);
-  assert.match(element('super-stock-status-7').innerHTML, /Guardado y verificado/);
+  assert.match(element('super-stock-status-7').innerHTML, /✓ Guardado/);
 });
 
 test('two products serialize PATCH plus verifier while focus and poll wait', async () => {
@@ -452,7 +458,7 @@ test('two products serialize PATCH plus verifier while focus and poll wait', asy
   vm.runInContext('handleSuperStockInput({ target: document.getElementById("super-stock-7") }, 7)', context);
   const savingA = vm.runInContext('saveSuperStock(7)', context);
   await flushUntil(() => reads.length === 1);
-  assert.doesNotMatch(element('super-stock-status-7').innerHTML, /Guardado y verificado/);
+  assert.doesNotMatch(element('super-stock-status-7').innerHTML, /✓ Guardado/);
   element('super-stock-8').value = '4';
   vm.runInContext('handleSuperStockInput({ target: document.getElementById("super-stock-8") }, 8)', context);
   const savingB = vm.runInContext('saveSuperStock(8)', context);
@@ -461,13 +467,13 @@ test('two products serialize PATCH plus verifier while focus and poll wait', asy
   assert.equal(reads.length, 1, 'focus y poll no empiezan otro GET durante el verificador');
   getA.resolve(snapshot([product(7, 2, 5, 1, 2), product(8, 1, 5, 1, 1, 'Arroz')]));
   await flushUntil(() => requests.length === 2 && reads.length === 0);
-  assert.match(element('super-stock-status-7').innerHTML, /Guardado y verificado/);
+  assert.match(element('super-stock-status-7').innerHTML, /✓ Guardado/);
   assert.doesNotMatch(element('super-stock-status-8').innerHTML, /Conflicto/);
   getB.resolve(snapshot([product(7, 2, 5, 1, 2), product(8, 4, 5, 1, 2, 'Arroz')]));
   await savingA; await savingB;
   assert.deepEqual(requests.map(call => JSON.parse(call.options.body).expected_version), [1, 1]);
-  assert.match(element('super-stock-status-7').innerHTML, /Guardado y verificado/);
-  assert.match(element('super-stock-status-8').innerHTML, /Guardado y verificado/);
+  assert.match(element('super-stock-status-7').innerHTML, /✓ Guardado/);
+  assert.match(element('super-stock-status-8').innerHTML, /✓ Guardado/);
   assert.equal(vm.runInContext('supermercadoData.productos.find(row => row.id === 8).stock_actual', context), 4);
 });
 
@@ -494,7 +500,7 @@ test('editing one product during its verifier keeps latest input and caret throu
   getLast.resolve(snapshot([product(7, 3, 5, 1, 3)]));
   await saving;
   assert.equal(vm.runInContext('superStockDrafts.get(7).value', context), '3');
-  assert.match(element('super-stock-status-7').innerHTML, /Guardado y verificado/);
+  assert.match(element('super-stock-status-7').innerHTML, /✓ Guardado/);
 });
 
 test('administrative submit during autosave is rejected without losing its form', async () => {
@@ -517,7 +523,7 @@ test('administrative submit during autosave is rejected without losing its form'
   assert.match(element('supermercado-status').textContent, /formulario conserva tus datos/);
   verifier.resolve(snapshot([product(7, 2, 5, 1, 2)]));
   await saving;
-  assert.match(element('super-stock-status-7').innerHTML, /Guardado y verificado/);
+  assert.match(element('super-stock-status-7').innerHTML, /✓ Guardado/);
 });
 
 test('dirty draft survives a late GET; invalid input, offline and polling never write', async () => {
@@ -797,11 +803,11 @@ test('network error is row scoped, retryable and never announces success early',
   await vm.runInContext('saveSuperStock(7)', context);
   assert.equal(requests.length, 1);
   assert.match(element('super-stock-status-7').innerHTML, /Red caída.*Reintentar/);
-  assert.doesNotMatch(element('super-stock-status-7').innerHTML, /Guardado y verificado/);
+  assert.doesNotMatch(element('super-stock-status-7').innerHTML, /✓ Guardado/);
   vm.runInContext('retrySuperStock(7)', context);
-  for (let step = 0; step < 12 && !/Guardado y verificado/.test(element('super-stock-status-7').innerHTML); step++) await Promise.resolve();
+  for (let step = 0; step < 12 && !/✓ Guardado/.test(element('super-stock-status-7').innerHTML); step++) await Promise.resolve();
   assert.equal(requests.length, 2);
-  assert.match(element('super-stock-status-7').innerHTML, /Guardado y verificado/);
+  assert.match(element('super-stock-status-7').innerHTML, /✓ Guardado/);
 });
 
 test('history quantities keep their audited unit when a product changes unit', () => {

@@ -133,6 +133,7 @@ const PROXY_ROUTES = [
   { pattern: /^\/api\/supermercado\/categorias\/[1-9]\d*$/, methods: ['PATCH', 'DELETE'], query: {} },
   { pattern: /^\/api\/supermercado\/productos$/, methods: ['POST'], query: {} },
   { pattern: /^\/api\/supermercado\/productos\/[1-9]\d*\/stock$/, methods: ['PATCH'], query: {} },
+  { pattern: /^\/api\/supermercado\/compras$/, methods: ['POST'], query: {} },
   { pattern: /^\/api\/supermercado\/productos\/[1-9]\d*$/, methods: ['PATCH', 'DELETE'], query: {} },
   { pattern: /^\/api\/health$/, methods: ['GET'], query: {} },
   { pattern: /^\/api\/recetas$/, methods: ['GET', 'POST'], query: {} },

@@ -22,29 +22,78 @@ class CapacityExceeded(Exception):
     pass
 
 
-def init_schema(conn):
-    conn.executescript("""
-    CREATE TABLE IF NOT EXISTS supermercado_categorias (
+SCHEMA_STATEMENTS = (
+    """CREATE TABLE supermercado_categorias (
         id INTEGER PRIMARY KEY, nombre TEXT NOT NULL COLLATE NOCASE,
         orden INTEGER NOT NULL CHECK(orden >= 0), deleted_at TEXT
-    );
-    CREATE UNIQUE INDEX IF NOT EXISTS supermercado_categorias_nombre_activo ON supermercado_categorias(nombre COLLATE NOCASE) WHERE deleted_at IS NULL;
-    CREATE TABLE IF NOT EXISTS supermercado_productos (
+    )""",
+    """CREATE UNIQUE INDEX supermercado_categorias_nombre_activo ON supermercado_categorias(nombre COLLATE NOCASE) WHERE deleted_at IS NULL""",
+    """CREATE TABLE supermercado_productos (
         id INTEGER PRIMARY KEY, categoria_id INTEGER REFERENCES supermercado_categorias(id),
         producto TEXT NOT NULL, unidad TEXT NOT NULL,
         stock_deseado TEXT NOT NULL, stock_actual TEXT NOT NULL,
         deleted_at TEXT, version INTEGER NOT NULL DEFAULT 1
-    );
-    CREATE TABLE IF NOT EXISTS supermercado_auditoria (
+    )""",
+    """CREATE TABLE supermercado_auditoria (
         id INTEGER PRIMARY KEY, operacion TEXT NOT NULL, producto_id INTEGER NOT NULL,
         antes_json TEXT, despues_json TEXT, fecha_utc TEXT NOT NULL, actor TEXT NOT NULL
-    );
-    CREATE INDEX IF NOT EXISTS supermercado_auditoria_producto_id ON supermercado_auditoria(producto_id,id DESC);
-    """)
-    columns = {row[1] for row in conn.execute("PRAGMA table_info(supermercado_productos)")}
-    if "version" not in columns:
-        conn.execute("ALTER TABLE supermercado_productos ADD COLUMN version INTEGER NOT NULL DEFAULT 1")
-    conn.commit()
+    )""",
+    """CREATE INDEX supermercado_auditoria_producto_id ON supermercado_auditoria(producto_id,id DESC)""",
+    # Lotes de compra (2026-12): guarda la respuesta de cada lote para que un
+    # reintento tras un corte de red no sume dos veces lo comprado.
+    """CREATE TABLE supermercado_lotes (
+        lote_id TEXT PRIMARY KEY,
+        fecha_utc TEXT NOT NULL,
+        resultado_json TEXT NOT NULL
+    )""",
+)
+
+SCHEMA_NAMES = (
+    "supermercado_categorias", "supermercado_categorias_nombre_activo",
+    "supermercado_productos", "supermercado_auditoria",
+    "supermercado_auditoria_producto_id", "supermercado_lotes",
+)
+
+
+def init_schema(conn):
+    """Legacy/bootstrap path; preserve a caller transaction with a savepoint."""
+    nested = conn.in_transaction
+    if nested:
+        conn.execute("SAVEPOINT supermercado_schema_bootstrap")
+    else:
+        conn.execute("BEGIN IMMEDIATE")
+    try:
+        present = {row[0] for row in conn.execute(
+            "SELECT name FROM sqlite_master WHERE name LIKE 'supermercado_%'"
+        )}
+        for statement, name in zip(SCHEMA_STATEMENTS, SCHEMA_NAMES):
+            if name not in present:
+                conn.execute(statement)
+        columns = {row[1] for row in conn.execute("PRAGMA table_info(supermercado_productos)")}
+        if "version" not in columns:
+            conn.execute("ALTER TABLE supermercado_productos ADD COLUMN version INTEGER NOT NULL DEFAULT 1")
+        # This path keeps v1 compatibility for lab startup; daily migration
+        # refuses all partial F4 objects before any DDL.
+        required = {"id", "categoria_id", "producto", "unidad", "stock_deseado",
+                    "stock_actual", "deleted_at", "version"}
+        if not required <= {row[1] for row in conn.execute("PRAGMA table_info(supermercado_productos)")}:
+            raise RuntimeError("invalid supermarket schema")
+        actual = {row[0] for row in conn.execute(
+            "SELECT name FROM sqlite_master WHERE name LIKE 'supermercado_%'"
+        )}
+        if not set(SCHEMA_NAMES) <= actual:
+            raise RuntimeError("incomplete supermarket schema")
+        if nested:
+            conn.execute("RELEASE SAVEPOINT supermercado_schema_bootstrap")
+        else:
+            conn.commit()
+    except Exception:
+        if nested:
+            conn.execute("ROLLBACK TO SAVEPOINT supermercado_schema_bootstrap")
+            conn.execute("RELEASE SAVEPOINT supermercado_schema_bootstrap")
+        else:
+            conn.rollback()
+        raise
 
 
 def name(value, limit=120):
@@ -249,3 +298,71 @@ def history(conn, product_id, cursor=None):
              "despues": json.loads(row["despues_json"]) if row["despues_json"] else None}
             for row in page]
     return {"historial": rows, "next_cursor": page[-1]["id"] if has_more else None, "has_more": has_more}
+
+
+MAX_PURCHASE_ITEMS = 200
+_LOTE_ID_CHARS = set("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_")
+
+
+def purchase_batch(conn, data):
+    """Registra una compra en el súper como un único lote atómico.
+
+    Cada ítem expresa una intención y no un valor absoluto, así dos celulares
+    que cargan la misma compra no se pisan ni chocan por versión:
+    - ``cantidad`` ausente/None: completar hasta el deseado (stock = max(actual, deseado)).
+    - ``cantidad`` > 0: sumar esa cantidad al stock actual.
+    Productos dados de baja o inexistentes se informan como ``omitido`` sin
+    abortar el resto. ``lote_id`` hace idempotente el reintento: un lote ya
+    aplicado devuelve el mismo resultado sin volver a escribir.
+    """
+    if not isinstance(data, dict) or set(data) - {"lote_id", "items"} or not {"lote_id", "items"} <= set(data):
+        raise ValueError("campos inválidos")
+    lote_id, items = data["lote_id"], data["items"]
+    if not isinstance(lote_id, str) or not 8 <= len(lote_id) <= 64 or set(lote_id) - _LOTE_ID_CHARS:
+        raise ValueError("lote_id inválido")
+    if not isinstance(items, list) or not 1 <= len(items) <= MAX_PURCHASE_ITEMS:
+        raise ValueError("items inválidos")
+    parsed, seen = [], set()
+    for item in items:
+        if not isinstance(item, dict) or set(item) - {"id", "cantidad"} or "id" not in item:
+            raise ValueError("ítem inválido")
+        row_id = item["id"]
+        if isinstance(row_id, bool) or not isinstance(row_id, int) or row_id < 1 or row_id in seen:
+            raise ValueError("ítem inválido")
+        seen.add(row_id)
+        amount = item.get("cantidad")
+        if amount is not None:
+            amount = Decimal(quantity(amount))
+            if amount <= 0:
+                raise ValueError("cantidad inválida")
+        parsed.append((row_id, amount))
+    with transaction(conn):
+        stored = conn.execute("SELECT resultado_json FROM supermercado_lotes WHERE lote_id=?", (lote_id,)).fetchone()
+        if stored is not None:
+            return {**json.loads(stored[0]), "repetido": True}
+        results = []
+        for row_id, amount in parsed:
+            row = conn.execute("SELECT * FROM supermercado_productos WHERE id=?", (row_id,)).fetchone()
+            if row is None or row["deleted_at"] is not None:
+                results.append({"id": row_id, "estado": "omitido"})
+                continue
+            before = dict(row)
+            current, desired = Decimal(before["stock_actual"]), Decimal(before["stock_deseado"])
+            target = max(current, desired) if amount is None else current + amount
+            if target > MAX_QUANTITY:
+                raise ValueError("cantidad inválida")
+            base = {"id": row_id, "producto": before["producto"], "unidad": before["unidad"],
+                    "antes": float(current), "deseado": float(desired)}
+            if target == current:
+                results.append({**base, "despues": float(current), "estado": "sin_cambios", "version": before["version"]})
+                continue
+            conn.execute("UPDATE supermercado_productos SET stock_actual=?,version=version+1 WHERE id=?",
+                         (quantity(int(target) if target == target.to_integral_value() else float(target)), row_id))
+            after = _fetch(conn, "supermercado_productos", row_id)
+            _audit(conn, "compra", row_id, before, after)
+            results.append({**base, "despues": float(Decimal(after["stock_actual"])), "estado": "actualizado",
+                            "version": after["version"]})
+        result = {"lote_id": lote_id, "resultados": results}
+        conn.execute("INSERT INTO supermercado_lotes(lote_id,fecha_utc,resultado_json) VALUES (?,?,?)",
+                     (lote_id, _utc(), json.dumps(result, ensure_ascii=False)))
+    return {**result, "repetido": False}

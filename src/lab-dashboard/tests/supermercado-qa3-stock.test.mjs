@@ -72,7 +72,7 @@ test('flechas, botones y edición manual usan el mismo borrador; inválidos no g
   await vm.runInContext('saveSuperStock(7)', context);
   assert.equal(JSON.parse(writes[0].options.body).stock_actual, 1.5);
   assert.equal(vm.runInContext('supermercadoData.productos[0].stock_actual', context), 1.5);
-  assert.match(element('super-stock-status-7').innerHTML, /Guardado y verificado/);
+  assert.match(element('super-stock-status-7').innerHTML, /✓ Guardado/);
   input.value = '';
   vm.runInContext('handleSuperStockInput({ target: document.getElementById("super-stock-7") }, 7)', context);
   vm.runInContext('handleSuperStockStep(7, 1)', context);
@@ -116,8 +116,8 @@ test('dos fracciones escritas a mano se autoguardan en orden con GET verificador
   assert.deepEqual(writes.map(write => JSON.parse(write.options.body).stock_actual), [0.5, 1.25]);
   assert.equal(vm.runInContext('supermercadoData.productos[0].stock_actual', context), 0.5);
   assert.equal(vm.runInContext('supermercadoData.productos[1].stock_actual', context), 1.25);
-  assert.match(element('super-stock-status-7').innerHTML, /Guardado y verificado/);
-  assert.match(element('super-stock-status-8').innerHTML, /Guardado y verificado/);
+  assert.match(element('super-stock-status-7').innerHTML, /✓ Guardado/);
+  assert.match(element('super-stock-status-8').innerHTML, /✓ Guardado/);
 });
 
 test('el formulario configura ambos stocks con step any y conserva decimales en el POST', async () => {

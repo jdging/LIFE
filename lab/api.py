@@ -344,6 +344,7 @@ class _App:
         ("POST", re.compile(r"^/api/supermercado/productos$"), "supermercado_product_create"),
         ("PATCH", re.compile(r"^/api/supermercado/productos/(?P<id>\d+)$"), "supermercado_product_update"),
         ("PATCH", re.compile(r"^/api/supermercado/productos/(?P<id>\d+)/stock$"), "supermercado_stock_update"),
+        ("POST", re.compile(r"^/api/supermercado/compras$"), "supermercado_purchase"),
         ("DELETE", re.compile(r"^/api/supermercado/productos/(?P<id>\d+)$"), "supermercado_product_delete"),
         ("GET", re.compile(r"^/api/health$"), "health"),
         ("GET", re.compile(r"^/api/expenses$"), "list_expenses"),
@@ -1935,6 +1936,16 @@ class _App:
 
     def supermercado_stock_update(self, ctx, conn, start_response):
         return self._supermercado_write(ctx, conn, start_response, "stock_update", {"stock_actual", "expected_version"}, {"stock_actual", "expected_version"})
+
+    def supermercado_purchase(self, ctx, conn, start_response):
+        data, err = self._parse_json(ctx, start_response)
+        if err is not None:
+            return err
+        try:
+            result = supermercado.purchase_batch(conn, data)
+        except (ValueError, KeyError, TypeError):
+            return self._error(start_response, 400, "compra inválida")
+        return self._json(start_response, 200 if result["repetido"] else 201, result)
 
     def supermercado_product_delete(self, ctx, conn, start_response):
         return self._supermercado_write(ctx, conn, start_response, "product_delete", {"expected_version"}, {"expected_version"})

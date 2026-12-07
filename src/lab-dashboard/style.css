@@ -1727,8 +1727,144 @@ footer {
 .super-events time { display: block; color: var(--ink-soft); font-size: 12px; }
 .super-events strong { display: block; }
 .super-events p { margin: 3px 0; }
-@media (max-width: 800px) { .super-item { grid-template-columns: minmax(0, 1fr) minmax(135px, 180px); } .super-item-actions { grid-column: 1 / -1; max-width: none; } }
-@media (max-width: 440px) { .super-item { grid-template-columns: minmax(0,1fr); } .super-item-actions { grid-column: 1; } .super-stock-control { max-width: 220px; } }
+
+/* ---- Supermercado: rediseño UX 2026-12 (Comprar / Revisar / Catálogo) ----
+   Filas compactas en lugar de tarjetas; reglas con #view-supermercado para
+   ganarle a las genéricas .super-item/.super-form de arriba. */
+#view-supermercado .super-toolbar { position: sticky; top: 0; z-index: 6; background: var(--paper); padding: 6px 0 8px; margin-bottom: 4px; border-bottom: 1px solid var(--line); display: grid; gap: 8px; }
+#view-supermercado .super-toolbar-top { margin-bottom: 4px; display: flex; align-items: baseline; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+#view-supermercado .super-toolbar-top .section-title { margin: 0; }
+#view-supermercado .super-live { margin: 0; font-size: 11.5px; color: var(--ink-faint); max-width: 60%; text-align: right; }
+#view-supermercado .super-modes { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 4px; padding: 4px; background: var(--paper-deep); border-radius: 999px; }
+#view-supermercado .super-mode { min-height: 42px; border: 0; border-radius: 999px; background: transparent; color: var(--ink-soft); font: inherit; font-weight: 600; font-size: 14px; cursor: pointer; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; padding: 0 8px; }
+#view-supermercado .super-mode.active { background: var(--green-deep); color: var(--paper-raised); box-shadow: var(--shadow); }
+#view-supermercado .super-mode:focus-visible, #view-supermercado .super-filter:focus-visible, #view-supermercado .super-chip-btn:focus-visible, #view-supermercado .super-item-name:focus-visible, #view-supermercado .super-buy-row:focus-within { outline: 3px solid var(--green-deep); outline-offset: 2px; }
+#view-supermercado .super-mode-count:not(:empty) { display: inline-block; min-width: 22px; padding: 0 6px; margin-left: 4px; border-radius: 999px; background: var(--danger); color: #fff; font-size: 12px; line-height: 20px; }
+#view-supermercado .super-search-row .search-input { width: 100%; max-width: none; }
+#view-supermercado .super-filters { display: flex; gap: 6px; flex-wrap: wrap; }
+#view-supermercado .super-filters:empty { display: none; }
+#view-supermercado .super-filter, #view-supermercado .super-chip-btn { min-height: 36px; padding: 6px 14px; border: 1px solid var(--line); border-radius: 999px; background: var(--paper-raised); color: var(--ink); font: inherit; font-size: 13px; cursor: pointer; }
+#view-supermercado .super-filter.active { background: var(--ink); color: var(--paper-raised); border-color: var(--ink); }
+#view-supermercado .super-chip-btn:disabled { opacity: .5; cursor: not-allowed; }
+#view-supermercado .super-status-line { margin: 4px 0 8px; font-size: 12.5px; color: var(--ink-soft); min-height: 1em; }
+#view-supermercado .super-summary { margin: 0 0 6px; font-size: 12.5px; font-weight: 500; color: var(--ink-soft); }
+#view-supermercado .super-panel-actions { display: flex; gap: 8px; flex-wrap: wrap; margin: 4px 0 10px; }
+#view-supermercado .super-layout { display: block; }
+#view-supermercado .super-index { display: none; }
+#view-supermercado .super-hint { margin: 4px 0; font-size: 12.5px; color: var(--ink-soft); }
+#view-supermercado .super-hint:empty { display: none; }
+
+/* Revisar: fila compacta (~56px) con estado en el borde izquierdo */
+#view-supermercado .super-group { margin-top: 14px; }
+#view-supermercado .super-group-head { padding: 6px 2px; border-bottom: 2px solid var(--line); }
+#view-supermercado .super-group-items { display: block; margin-top: 0; }
+#view-supermercado .super-item { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 2px 10px; padding: 7px 8px 7px 10px; border: 0; border-bottom: 1px solid var(--line); border-left: 4px solid var(--line); border-radius: 0; background: var(--paper-raised); }
+#view-supermercado .super-item:has(.super-state-empty) { border-left-color: var(--danger); }
+#view-supermercado .super-item:has(.super-state-low) { border-left-color: var(--mustard); }
+#view-supermercado .super-item-main { display: grid; gap: 1px; justify-items: start; min-width: 0; }
+#view-supermercado .super-item .super-item-name { padding: 0; border: 0; background: none; color: var(--ink); font: inherit; font-size: 15px; font-weight: 600; text-align: left; cursor: pointer; overflow-wrap: anywhere; border-radius: 4px; }
+#view-supermercado .super-item .super-item-name:hover { text-decoration: underline; }
+#view-supermercado .super-item-meta { font-size: 12.5px; color: var(--ink-soft); }
+#view-supermercado .super-state { font-weight: 700; }
+#view-supermercado .super-state-empty { color: var(--danger); }
+#view-supermercado .super-state-low { color: #8a6a14; }
+#view-supermercado .super-state-ok { color: var(--green-deep); font-weight: 600; }
+#view-supermercado .super-stock-control { display: contents; }
+#view-supermercado .super-step-row { display: flex; align-items: center; gap: 4px; }
+#view-supermercado .super-item .super-step { width: 40px; height: 40px; padding: 0; border-radius: 50%; font-size: 20px; line-height: 1; background: var(--paper-deep); border: 1px solid var(--line); }
+#view-supermercado .super-step-row input { width: 58px; height: 40px; padding: 4px; text-align: center; font-size: 16px; font-weight: 600; border: 1px solid var(--line); border-radius: 10px; background: var(--paper); color: var(--ink); }
+#view-supermercado .super-stock-status { grid-column: 1 / -1; font-size: 12px; }
+#view-supermercado .super-stock-status:empty { display: none; }
+#view-supermercado .super-save-ok { color: var(--green-deep); }
+#view-supermercado .super-save-pending { color: var(--ink-soft); }
+
+/* Comprar: lista para tildar */
+#view-supermercado .super-buy-group { margin-top: 12px; }
+#view-supermercado .super-buy-group h4 { margin: 0; padding: 6px 2px; font-family: 'Fraunces', serif; font-size: 17px; border-bottom: 2px solid var(--line); display: flex; justify-content: space-between; align-items: baseline; gap: 8px; }
+#view-supermercado .super-buy-group h4 span { font-family: inherit; font-size: 12px; color: var(--ink-soft); font-weight: 500; }
+#view-supermercado .super-buy-group ul { list-style: none; margin: 0; padding: 0; }
+#view-supermercado .super-buy-row { display: flex; align-items: center; gap: 12px; min-height: 50px; padding: 6px 10px; border-bottom: 1px solid var(--line); background: var(--paper-raised); cursor: pointer; -webkit-tap-highlight-color: transparent; }
+#view-supermercado .super-buy-row input { width: 24px; height: 24px; flex: 0 0 24px; accent-color: var(--green-deep); margin: 0; }
+#view-supermercado .super-buy-name { flex: 1 1 auto; min-width: 0; font-size: 15.5px; font-weight: 600; overflow-wrap: anywhere; }
+#view-supermercado .super-buy-qty { flex: 0 0 auto; font-size: 13px; color: var(--ink-soft); text-align: right; }
+#view-supermercado .super-buy-row.done { background: var(--paper); }
+#view-supermercado .super-buy-row.done .super-buy-name { text-decoration: line-through; color: var(--ink-faint); font-weight: 500; }
+#view-supermercado .super-compra-bar { position: sticky; bottom: 0; z-index: 5; display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-top: 12px; padding: 10px 12px calc(10px + env(safe-area-inset-bottom)); background: var(--paper-raised); border: 1px solid var(--line); border-radius: 14px 14px 0 0; box-shadow: 0 -4px 14px rgba(76, 62, 30, 0.10); }
+#view-supermercado .super-compra-bar span { font-size: 13px; color: var(--ink-soft); }
+#view-supermercado .super-compra-bar .btn-print { min-height: 44px; white-space: nowrap; }
+#view-supermercado .super-compra-bar .btn-print:disabled { opacity: .5; cursor: not-allowed; }
+#view-supermercado .super-compra-result { margin: 6px 0 10px; padding: 10px 12px; border-left: 4px solid var(--green-deep); background: var(--paper-deep); border-radius: 8px; font-size: 13.5px; }
+#view-supermercado .super-empty-big { font-size: 18px; text-align: center; padding: 30px 0; color: var(--ink-soft); }
+#view-supermercado .super-empty-big button { margin-top: 12px; }
+
+/* Catálogo */
+#view-supermercado .super-cat-group { margin-top: 14px; }
+#view-supermercado .super-cat-group .super-group-head h4 span { font-family: 'Work Sans', sans-serif; font-size: 12px; color: var(--ink-soft); font-weight: 500; }
+#view-supermercado .super-cat-none .super-group-head { border-bottom-color: var(--mustard); }
+#view-supermercado .super-cat-list { list-style: none; margin: 0; padding: 0; }
+#view-supermercado .super-cat-list li { display: flex; align-items: center; gap: 10px; min-height: 44px; padding: 4px 4px 4px 8px; border-bottom: 1px solid var(--line); }
+#view-supermercado .super-cat-name { flex: 1 1 auto; min-width: 0; overflow-wrap: anywhere; }
+#view-supermercado .super-cat-meta { font-size: 12.5px; color: var(--ink-soft); white-space: nowrap; }
+#view-supermercado .super-cat-list button { min-height: 36px; padding: 4px 12px; border: 1px solid var(--line); border-radius: 999px; background: var(--paper-raised); color: var(--ink); cursor: pointer; }
+#view-supermercado .super-group-add { width: 34px; height: 34px; }
+#view-supermercado .super-editor { margin-bottom: 6px; }
+
+/* Diálogos (alta/edición, hoja de acciones, varios, compra) */
+.super-dialog { width: min(560px, calc(100vw - 16px)); max-height: min(92vh, 900px); border: 1px solid var(--line); border-radius: 16px; padding: 16px; background: var(--paper-raised); color: var(--ink); overflow: auto; }
+.super-dialog::backdrop { background: rgba(20, 17, 13, .55); }
+.super-dialog-head { display: flex; justify-content: space-between; align-items: center; gap: 10px; grid-column: 1 / -1; }
+.super-dialog-head h3 { margin: 0; font-family: 'Fraunces', serif; font-size: 20px; overflow-wrap: anywhere; }
+#view-supermercado .super-dialog .super-dialog-x { width: 40px; height: 40px; padding: 0; border-radius: 50%; font-size: 22px; line-height: 1; border: 1px solid var(--line); background: var(--paper); color: var(--ink); cursor: pointer; }
+#view-supermercado .super-dialog .super-form { grid-template-columns: minmax(0, 1fr); gap: 10px; margin: 0; }
+#view-supermercado .super-dialog .super-form-actions { margin-top: 6px; }
+#view-supermercado .super-dialog .super-form-actions button, #view-supermercado .super-dialog .btn-print { min-height: 44px; border-radius: 999px; padding: 8px 16px; }
+#view-supermercado .super-dialog .super-primary, #view-supermercado .super-dialog .btn-print { background: var(--green-deep); color: var(--paper-raised); border-color: var(--green-deep); font-weight: 600; }
+#view-supermercado .super-dialog button[hidden] { display: none; }
+#view-supermercado .super-dialog .super-form-stock-control { display: flex; align-items: end; gap: 6px; }
+#view-supermercado .super-dialog .super-form-stock-control label { flex: 1 1 auto; }
+#view-supermercado .super-dialog .super-form-stock-control .super-step-actions { gap: 6px; }
+#view-supermercado .super-dialog .super-form-stock-control .super-step-actions button { width: 44px; height: 40px; flex: 0 0 44px; border-radius: 10px; font-size: 18px; }
+#view-supermercado .super-dialog .super-form input, #view-supermercado .super-dialog .super-form select { min-height: 40px; font-size: 16px; }
+#view-supermercado .super-unit-chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: -4px; }
+#view-supermercado .super-dialog .super-unit-chips button { min-width: 44px; min-height: 36px; padding: 4px 10px; border-radius: 999px; }
+#view-supermercado .super-field { display: grid; gap: 4px; margin: 10px 0; font-size: 13.5px; }
+#view-supermercado .super-field select, #view-supermercado .super-field textarea { width: 100%; padding: 8px; border: 1px solid var(--line); border-radius: 8px; background: var(--paper); color: var(--ink); font: inherit; font-size: 16px; }
+#view-supermercado .super-bulk-list { list-style: none; margin: 6px 0; padding: 0; max-height: 40vh; overflow: auto; }
+#view-supermercado .super-bulk-list li { padding: 7px 4px; border-bottom: 1px solid var(--line); }
+#view-supermercado .super-bulk-list li.excluded { opacity: .6; }
+#view-supermercado .super-bulk-list input { width: 20px; height: 20px; vertical-align: middle; accent-color: var(--green-deep); }
+#view-supermercado .super-sheet-actions { display: grid; gap: 8px; margin-top: 10px; }
+#view-supermercado .super-sheet-actions button { min-height: 46px; padding: 8px 14px; border: 1px solid var(--line); border-radius: 12px; background: var(--paper); color: var(--ink); font: inherit; font-size: 15px; text-align: left; cursor: pointer; }
+#view-supermercado .super-sheet-actions button:disabled { opacity: .5; cursor: not-allowed; }
+#view-supermercado .super-sheet-actions .super-danger { color: var(--danger); border-color: rgba(194, 95, 74, .4); }
+#view-supermercado .super-compra-list { list-style: none; margin: 8px 0; padding: 0; }
+#view-supermercado .super-compra-list li { display: flex; justify-content: space-between; align-items: center; gap: 10px; padding: 8px 0; border-bottom: 1px solid var(--line); }
+#view-supermercado .super-compra-list li > span { display: grid; min-width: 0; }
+#view-supermercado .super-compra-list small { color: var(--ink-soft); font-size: 12px; }
+#view-supermercado .super-compra-list label { white-space: nowrap; font-size: 13px; }
+#view-supermercado .super-compra-list input { width: 64px; height: 38px; text-align: center; font-size: 16px; border: 1px solid var(--line); border-radius: 8px; background: var(--paper); color: var(--ink); }
+
+@media (min-width: 980px) {
+  #view-supermercado .super-layout { display: grid; grid-template-columns: 210px minmax(0, 760px); gap: 24px; align-items: start; }
+  #view-supermercado .super-index { display: block; position: sticky; top: 190px; max-height: calc(100vh - 210px); overflow: auto; font-size: 13.5px; }
+  #view-supermercado .super-index ul { list-style: none; margin: 0; padding: 0; }
+  #view-supermercado .super-index a { display: flex; justify-content: space-between; gap: 8px; padding: 6px 8px; border-radius: 8px; color: var(--ink); text-decoration: none; }
+  #view-supermercado .super-index a:hover { background: var(--paper-deep); }
+  #view-supermercado .super-index a span { color: var(--ink-soft); font-size: 12px; }
+  #view-supermercado .super-index-title { margin: 0 0 4px 8px; font-size: 11px; text-transform: uppercase; letter-spacing: .06em; color: var(--ink-faint); }
+  #view-supermercado .super-index:empty { display: block; }
+  #view-supermercado .super-item { grid-template-columns: minmax(0, 1fr) auto; padding: 5px 8px 5px 12px; }
+  #view-supermercado .super-item-main { grid-template-columns: minmax(0, 1fr) auto; align-items: baseline; gap: 12px; justify-items: stretch; }
+  #view-supermercado .super-compra-bar { max-width: 994px; }
+  #view-supermercado #super-panel-catalogo, #view-supermercado .super-toolbar { max-width: 994px; }
+}
+@media (max-width: 980px) { #view-supermercado .super-live { max-width: 100%; text-align: left; } }
+@media (max-width: 440px) {
+  #view-supermercado .super-mode { font-size: 13.5px; padding: 0 4px; }
+  #view-supermercado .super-item .super-step { width: 44px; height: 44px; }
+  #view-supermercado .super-step-row input { width: 52px; }
+  #view-supermercado .super-dialog, .super-dialog { width: 100vw; max-width: 100vw; margin: auto 0 0; border-radius: 18px 18px 0 0; max-height: 90vh; padding-bottom: calc(16px + env(safe-area-inset-bottom)); }
+}
 
 /* Cierres de tarjeta (2026-12-03): .super-form button pisaría el verde de
    .btn-print y el estilo pill; se restituyen dentro del panel de cierres. */

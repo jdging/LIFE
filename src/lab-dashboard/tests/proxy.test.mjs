@@ -139,6 +139,7 @@ test('every contracted method forwards the exact path and query to the configure
     ['POST', '/api/supermercado/productos', '{}'],
     ['PATCH', '/api/supermercado/productos/1', '{}'],
     ['PATCH', '/api/supermercado/productos/1/stock', '{}'],
+    ['POST', '/api/supermercado/compras', '{}'],
     ['DELETE', '/api/supermercado/productos/1', '{"expected_version":1}'],
     ['GET', '/api/health'],
     ['GET', '/api/recetas'],
@@ -216,6 +217,7 @@ test('known paths reject wrong methods with Allow; unknown paths stay 404', asyn
     ['/api/supermercado/categorias/1', 'POST', 'PATCH, DELETE'],
     ['/api/supermercado/productos', 'GET', 'POST'],
     ['/api/supermercado/productos/1/stock', 'DELETE', 'PATCH'],
+    ['/api/supermercado/compras', 'GET', 'POST'],
     ['/api/supermercado/productos/1', 'POST', 'PATCH, DELETE'],
     ['/api/health', 'POST', 'GET'],
     ['/api/recetas', 'PATCH', 'GET, POST'],
@@ -244,7 +246,7 @@ test('known paths reject wrong methods with Allow; unknown paths stay 404', asyn
     ['/api/arranque/reapertura', 'GET', 'POST'],
   ];
   const unknown = [
-    '/api/supermercado/productos/0', '/api/supermercado/productos/-1', '/api/supermercado/anything',
+    '/api/supermercado/productos/0', '/api/supermercado/productos/-1', '/api/supermercado/anything', '/api/supermercado/compras/1',
     '/api/gastos', '/api/ingresos', '/api/fijos', '/api/inventario', '/api/expenses/F-1',
     '/api/expenses/0', '/api/expenses/1/saldar/x', '/api/expenses/saldar-todas/x', '/api/income/-1', '/api/inventory/0', '/api/inventory/-1',
     '/api/fixed/0/historial', '/api/fixed/1/versions', '/api/fixed/1%2Fhistorial',

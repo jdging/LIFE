@@ -411,14 +411,16 @@ test('las categorías se listan y se agrupan siempre en orden alfabético, no po
   assert.deepEqual(selectOrder, ['Almacén', 'Limpieza', 'Zapatillas']);
 });
 
-test('cada grupo de categoría tiene un botón "+" que abre el alta de producto con la categoría ya elegida', () => {
+// Rediseño UX 2026-12: el «+» por categoría vive en el modo Catálogo.
+test('cada grupo de categoría del Catálogo tiene un botón "+" que abre el alta de producto con la categoría ya elegida', () => {
   const snapshot = {
     categorias: [{ id: 2, nombre: 'Almacén', orden: 0 }],
     productos: [{ id: 10, producto: 'Fideos', unidad: 'kg', stock_actual: 1, stock_deseado: 2, categoria_id: 2, estado: 'OK', a_comprar: 0, version: 1 }],
     resumen: { global: { productos: 1, a_reponer: 1, vacios: 0, reponer: 1, ok: 0, porcentaje_vacio: 0, porcentaje_lleno: 100 },
       categorias: [{ id: 2, nombre: 'Almacén', productos: 1 }, { id: null, nombre: 'Sin categoría', productos: 0 }] } };
   const { context, element } = renderHarness(snapshot);
-  assert.match(element('supermercado-content').innerHTML, /addSuperProductToCategory\(2\)/);
+  assert.match(element('supermercado-catalogo').innerHTML, /addSuperProductToCategory\(2\)/);
+  assert.doesNotMatch(element('supermercado-content').innerHTML, /addSuperProductToCategory/, 'Revisar no mezcla administración');
   const form = element('supermercado-product-form');
   form.elements = { categoria_id: { value: '' }, producto: { focus() {} } };
   form.reset = () => {};

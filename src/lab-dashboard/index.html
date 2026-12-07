@@ -340,46 +340,106 @@
 
     <!-- ── VISTA SUPERMERCADO ───────────────────────────────────── -->
     <div class="view" id="view-supermercado" role="tabpanel" aria-labelledby="tab-supermercado" hidden>
-      <div class="section-header">
+      <div class="super-toolbar-top">
         <h2 class="section-title">Supermercado</h2>
-        <input type="search" id="supermercado-search" class="search-input" placeholder="Buscar producto…" aria-label="Buscar producto" oninput="renderSupermercadoList()">
+        <p id="supermercado-availability" class="super-live" role="status" aria-live="polite">Supermercado en solo lectura/no disponible · comprobando conexión.</p>
       </div>
-      <p id="supermercado-availability" role="status" aria-live="polite">Supermercado en solo lectura/no disponible · comprobando conexión.</p>
-      <p id="supermercado-status" role="status" aria-live="polite">Cargando…</p>
-      <div id="supermercado-summary" class="super-summary"></div>
-      <div class="super-quick-add">
+      <div class="super-toolbar">
+        <div class="super-modes" role="group" aria-label="Modo de supermercado">
+          <button type="button" class="super-mode" data-super-mode="comprar" aria-pressed="false" onclick="setSuperMode('comprar')">Comprar <span id="super-mode-count-comprar" class="super-mode-count"></span></button>
+          <button type="button" class="super-mode" data-super-mode="revisar" aria-pressed="false" onclick="setSuperMode('revisar')">Revisar</button>
+          <button type="button" class="super-mode" data-super-mode="catalogo" aria-pressed="false" onclick="setSuperMode('catalogo')">Catálogo</button>
+        </div>
+        <div class="super-search-row">
+          <input type="search" id="supermercado-search" class="search-input" placeholder="Buscar producto…" aria-label="Buscar producto" oninput="renderSupermercadoList()">
+        </div>
+        <div id="supermercado-filters" class="super-filters" role="group" aria-label="Filtrar productos"></div>
+      </div>
+      <p id="supermercado-status" class="super-status-line" role="status" aria-live="polite">Cargando…</p>
+
+      <section id="super-panel-revisar" class="super-panel" aria-label="Revisar stock en casa" hidden>
+        <p id="supermercado-summary" class="super-summary"></p>
+        <div class="super-layout">
+          <nav id="super-index-revisar" class="super-index" aria-label="Categorías"></nav>
+          <div id="supermercado-content">Cargando…</div>
+        </div>
+      </section>
+
+      <section id="super-panel-comprar" class="super-panel" aria-label="Lista para comprar" hidden>
+        <div class="super-panel-actions">
+          <button type="button" class="super-chip-btn" onclick="shareSuperLista()">📤 Compartir</button>
+          <button type="button" class="super-chip-btn" id="supermercado-pdf" onclick="downloadSupermercadoPdf()" aria-label="Descargar lista PDF A4">PDF A4</button>
+          <button type="button" class="super-chip-btn" id="super-compra-clear" onclick="clearSuperCompra()">Destildar</button>
+        </div>
+        <div id="super-compra-result" class="super-compra-result" role="status" aria-live="polite" hidden></div>
+        <div class="super-layout">
+          <nav id="super-index-comprar" class="super-index" aria-label="Categorías"></nav>
+          <div id="supermercado-compras"></div>
+        </div>
+        <div class="super-compra-bar">
+          <span id="super-compra-count">Tildá lo que metés al carrito.</span>
+          <button type="button" id="super-compra-save" class="btn-print" data-super-write onclick="openSuperCompraDialog()" disabled>Guardar compra</button>
+        </div>
+      </section>
+
+      <section id="super-panel-catalogo" class="super-panel" aria-label="Catálogo de productos" hidden>
+        <div class="super-panel-actions">
+          <button type="button" class="btn-print" data-super-write onclick="addSuperProductToCategory(null)" disabled>+ Producto</button>
+          <button type="button" class="super-chip-btn" data-super-write onclick="openSuperBulk()" disabled>+ Varios de una</button>
+          <button type="button" class="super-chip-btn" data-super-write onclick="openSuperCategoryEditor()" disabled>+ Categoría</button>
+        </div>
         <details id="supermercado-category-editor" class="super-editor">
-          <summary>+ Agregar categoría</summary>
+          <summary>Categorías</summary>
           <div id="supermercado-categories"></div>
           <form id="supermercado-category-form" class="super-form">
             <input type="hidden" name="id">
-            <label>Nombre <input name="nombre" required maxlength="120" data-super-write disabled></label>
+            <label>Nombre de la categoría <input name="nombre" required maxlength="120" data-super-write disabled></label>
             <div class="super-form-actions"><button type="submit" data-super-write disabled>Guardar categoría</button><button type="reset">Cancelar</button></div>
           </form>
         </details>
-        <details id="supermercado-product-editor" class="super-editor">
-          <summary>+ Agregar producto</summary>
-          <form id="supermercado-product-form" class="super-form">
-            <input type="hidden" name="id">
-            <label>Categoría <select name="categoria_id" id="supermercado-category-select" data-super-write disabled><option value="">Sin categoría</option></select></label>
-            <label>Producto <input name="producto" required maxlength="120" data-super-write disabled></label>
-            <label>Unidad <input name="unidad" required maxlength="24" placeholder="u, kg, L…" data-super-write disabled></label>
-            <label>Deseado <input name="stock_deseado" type="number" min="0" max="1000000000" step="0.000001" required data-super-write disabled></label>
-            <label>Actual <input name="stock_actual" type="number" min="0" max="1000000000" step="0.000001" required data-super-write disabled></label>
-            <div class="super-form-actions"><button type="submit" data-super-write disabled>Guardar producto</button><button type="reset">Cancelar</button></div>
-          </form>
-        </details>
-      </div>
-      <section class="panel super-stock-panel" aria-labelledby="super-products-title">
-        <div class="panel-title-row"><h3 id="super-products-title">Productos y stock</h3>
-          <button id="supermercado-pdf" type="button" onclick="downloadSupermercadoPdf()">Descargar lista PDF A4</button></div>
-        <div id="supermercado-content">Cargando…</div>
+        <div id="supermercado-catalogo"></div>
       </section>
-      <section class="panel super-overview" aria-labelledby="super-overview-title">
-        <h3 id="super-overview-title">Estado general</h3>
-        <div id="supermercado-general-chart"></div>
-        <div id="supermercado-category-summary" class="super-category-summary"></div>
-      </section>
+
+      <dialog id="supermercado-product-editor" class="super-dialog" aria-labelledby="super-product-title">
+        <form id="supermercado-product-form" class="super-form">
+          <div class="super-dialog-head"><h3 id="super-product-title">Nuevo producto</h3><button type="reset" class="super-dialog-x" aria-label="Cerrar">×</button></div>
+          <input type="hidden" name="id">
+          <label>Producto <input name="producto" required maxlength="120" autocomplete="off" data-super-write disabled oninput="updateSuperDuplicateHint()"></label>
+          <p id="super-product-duplicate" class="super-hint" role="status" aria-live="polite"></p>
+          <label>Unidad <input name="unidad" required maxlength="24" placeholder="u, kg, L…" list="supermercado-unidades" autocomplete="off" data-super-write disabled></label>
+          <div class="super-unit-chips" role="group" aria-label="Unidades frecuentes">
+            <button type="button" onclick="setSuperUnit('u')">u</button><button type="button" onclick="setSuperUnit('kg')">kg</button><button type="button" onclick="setSuperUnit('g')">g</button><button type="button" onclick="setSuperUnit('L')">L</button><button type="button" onclick="setSuperUnit('ml')">ml</button><button type="button" onclick="setSuperUnit('pack')">pack</button>
+          </div>
+          <datalist id="supermercado-unidades"></datalist>
+          <label>Quiero tener (deseado) <input name="stock_deseado" type="number" min="0" max="1000000000" step="0.000001" required data-super-write disabled></label>
+          <label>Tengo ahora (actual) <input name="stock_actual" type="number" min="0" max="1000000000" step="0.000001" required data-super-write disabled></label>
+          <label>Categoría <select name="categoria_id" id="supermercado-category-select" data-super-write disabled><option value="">Sin categoría</option></select></label>
+          <div class="super-form-actions"><button type="submit" class="super-primary" value="guardar" data-super-write disabled>Guardar</button><button type="submit" id="super-product-another" value="otro" data-super-write disabled>Guardar y agregar otro</button><button type="reset">Cancelar</button></div>
+        </form>
+      </dialog>
+
+      <dialog id="supermercado-product-sheet" class="super-dialog super-sheet" aria-labelledby="super-sheet-title">
+        <div class="super-dialog-head"><h3 id="super-sheet-title">Producto</h3><button type="button" class="super-dialog-x" onclick="closeSuperProductSheet()" aria-label="Cerrar">×</button></div>
+        <p id="super-sheet-meta" class="super-hint"></p>
+        <div id="super-sheet-actions" class="super-sheet-actions"></div>
+      </dialog>
+
+      <dialog id="supermercado-bulk-dialog" class="super-dialog" aria-labelledby="super-bulk-title">
+        <div class="super-dialog-head"><h3 id="super-bulk-title">Agregar varios productos</h3><button type="button" class="super-dialog-x" onclick="closeSuperBulk()" aria-label="Cerrar">×</button></div>
+        <label class="super-field">Categoría para todos <select id="super-bulk-category"></select></label>
+        <label class="super-field">Un producto por renglón. Podés poner cuánto querés tener y la unidad: <textarea id="super-bulk-text" rows="7" placeholder="Yerba 2 kg&#10;Lavandina 1 L&#10;Fideos 3&#10;Papel higiénico" oninput="renderSuperBulkPreview()"></textarea></label>
+        <div id="super-bulk-preview" class="super-bulk-preview"></div>
+        <p id="super-bulk-status" class="super-hint" role="status" aria-live="polite"></p>
+        <div class="super-form-actions"><button type="button" id="super-bulk-save" class="btn-print" data-super-write onclick="saveSuperBulk()" disabled>Agregar</button><button type="button" class="super-chip-btn" onclick="closeSuperBulk()">Cancelar</button></div>
+      </dialog>
+
+      <dialog id="supermercado-compra-dialog" class="super-dialog" aria-labelledby="super-compra-title">
+        <div class="super-dialog-head"><h3 id="super-compra-title">Guardar compra</h3><button type="button" class="super-dialog-x" onclick="closeSuperCompraDialog()" aria-label="Cerrar">×</button></div>
+        <p class="super-hint">Cada producto queda completo hasta lo que querés tener. Si compraste otra cantidad, cambiala acá.</p>
+        <div id="super-compra-items"></div>
+        <div class="super-form-actions"><button type="button" id="super-compra-confirm" class="btn-print" data-super-write onclick="saveSuperCompra()">Confirmar compra</button><button type="button" class="super-chip-btn" onclick="closeSuperCompraDialog()">Volver</button></div>
+      </dialog>
+
       <dialog id="supermercado-history" class="super-history" aria-labelledby="super-history-title">
         <div class="super-history-head"><h3 id="super-history-title">Historial</h3><button type="button" id="super-history-x" aria-label="Cerrar historial">×</button></div>
         <p id="super-history-status" role="status" aria-live="polite"></p>

@@ -3640,6 +3640,20 @@ let superHistoryRevision = 0;
 let superHistoryOrigin = null;
 let superHistoryPagePending = false;
 const superStockDrafts = new Map();
+// Rediseño UX 2026-12 (lab/super-ux): tres modos sobre el mismo stock.
+// Comprar = lista para tildar en el súper (los tildes viven en este celular
+// hasta «Guardar compra», que manda un único lote idempotente); Revisar =
+// recuento en casa con autosave por producto; Catálogo = altas y ediciones.
+const SUPER_MODES = ['comprar', 'revisar', 'catalogo'];
+const SUPER_COMPRA_KEY = 'life.supermercado.compra.v1';
+let superMode = 'comprar';
+let superModeChosen = false;
+let superFilter = 'todos';
+const superFilterKeep = new Set();
+let superCompraMemory = { items: {}, pending: null };
+let superSheetProductId = null;
+let superSheetOrigin = null;
+let superBulkRows = [];
 const superNumber = (value) => new Intl.NumberFormat('es-AR', { maximumFractionDigits: 6 }).format(value);
 const superQuantity = (value, unit) => `${superNumber(value)} ${unit}`;
 const superOnline = () => typeof navigator === 'undefined' || navigator.onLine !== false;
@@ -3648,6 +3662,11 @@ function superStatus(message, error = false) {
   const node = document.getElementById('supermercado-status');
   node.textContent = message;
   node.classList.toggle('super-error', error);
+  // Con un diálogo modal abierto la línea de estado queda tapada: los errores
+  // se repiten dentro del formulario de producto.
+  const editor = document.getElementById('supermercado-product-editor');
+  const hint = document.getElementById('super-product-duplicate');
+  if (error && editor?.open && hint) hint.textContent = message;
 }
 function setSuperWriteAvailable(available) {
   supermercadoWriteAvailable = available;
@@ -3656,6 +3675,7 @@ function setSuperWriteAvailable(available) {
     : 'Supermercado en solo lectura/no disponible · esperando una lectura verificada de la API.';
   document.querySelectorAll('[data-super-write]').forEach(control => { control.disabled = !available || supermercadoMutationPending; });
   refreshSuperStockStepButtons();
+  updateSuperCompraBar();
 }
 function requireSuperWrite() {
   if (supermercadoMutationPending) { superStatus('Esperá a que termine el guardado.', true); return false; }
@@ -3812,24 +3832,16 @@ function superCoverage(row) {
   const detail = row.a_comprar > 0 ? `Faltan ${superQuantity(row.a_comprar, row.unidad)}` : row.stock_actual > row.stock_deseado ? `Excedente ${superQuantity(row.stock_actual - row.stock_deseado, row.unidad)}` : 'Objetivo alcanzado';
   return { percent, text: `${superNumber(Math.round(percent))}% de cobertura · ${detail}` };
 }
-function superCountChart(counts, label, rows = []) {
-  if (!counts.productos) return '<p class="empty-state">Sin productos para graficar.</p>';
-  const eligible = rows.filter(row => row.stock_deseado > 0);
-  const average = eligible.length ? Math.round(eligible.reduce((total, row) => total + superCoverage(row).percent, 0) / eligible.length) : null;
-  return `<div class="super-count-chart" role="img" aria-label="${escapeHtml(label)}: ${counts.vacios} vacíos, ${counts.reponer} para reponer, ${counts.ok} OK; ${counts.a_reponer} a comprar; ${average === null ? 'cobertura no aplicable' : `cobertura promedio ${average}%`}">
-    ${[['vacios', 'Vacío'], ['reponer', 'Reponer'], ['ok', 'OK']].map(([key, title]) => `<div class="super-count-row"><span>${title}: ${counts[key]}</span><div class="super-count-track"><span class="super-count-fill super-${key}" style="width:${counts[key] / counts.productos * 100}%"></span></div></div>`).join('')}
-    <p>${counts.a_reponer} de ${counts.productos} productos a comprar. ${average === null ? 'Cobertura no aplicable: ningún producto tiene deseado mayor que 0.' : `Cobertura promedio por producto: ${average}% (${eligible.length} con deseado mayor que 0, cada cobertura limitada al 100%).`} No se suman cantidades de distintas unidades.</p></div>`;
-}
 function superStockStatus(id) {
   const draft = superStockDrafts.get(id);
-  if (!draft) return '<span class="super-save-note">Se guarda al salir del campo o tras una pausa.</span>';
+  if (!draft) return '';
   const row = supermercadoData?.productos.find(item => item.id === id);
   if (draft.conflict) return `<span class="super-save-error">${draft.conflictMessage ? escapeHtml(draft.conflictMessage) + ' ' : ''}Conflicto: servidor ${draft.server ? escapeHtml(superQuantity(draft.server.stock_actual, draft.server.unidad)) : 'sin lectura actual disponible'}. Tu borrador: ${escapeHtml(draft.value)}.</span> <button type="button" onclick="retrySuperStock(${id})">Reintentar con datos actualizados</button> <button type="button" onclick="discardSuperStock(${id})">Descartar borrador</button>`;
-  if (draft.saving) return '<span>Guardando…</span>';
+  if (draft.saving) return '<span class="super-save-pending">Guardando…</span>';
   if (draft.error) return `<span class="super-save-error">${escapeHtml(draft.error)}</span> <button type="button" onclick="retrySuperStock(${id})">Reintentar</button>`;
-  if (draft.dirty) return '<span>Borrador sin guardar</span>';
-  if (draft.unchanged) return '<span>Sin cambios · stock verificado</span>';
-  return `<span>Guardado y verificado: ${escapeHtml(superQuantity(row?.stock_actual ?? draft.value, row?.unidad || ''))}</span>`;
+  if (draft.dirty) return '<span class="super-save-pending">● Sin guardar</span>';
+  if (draft.unchanged) return '';
+  return `<span class="super-save-ok">✓ Guardado: ${escapeHtml(superQuantity(row?.stock_actual ?? draft.value, row?.unidad || ''))}</span>`;
 }
 function updateSuperStockStatus(id) {
   const target = document.getElementById(`super-stock-status-${id}`);
@@ -3913,19 +3925,67 @@ function reconcileSupermercadoContent(content, markup) {
     }
   }
 }
+function superNormalizeName(value) {
+  return String(value).normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLocaleLowerCase('es-AR').replace(/\s+/g, ' ').trim();
+}
+function superCategoryName(id) {
+  if (id === null || id === undefined) return 'Sin categoría';
+  return supermercadoData?.categorias.find(cat => cat.id === id)?.nombre || 'Sin categoría';
+}
+function superMatchesQuery(row) {
+  const query = superNormalizeName(document.getElementById('supermercado-search').value || '');
+  return !query || superNormalizeName(row.producto).includes(query);
+}
+function superSortedGroups(rows, { emptyFirst = false } = {}) {
+  const ids = [...new Set(rows.map(row => row.categoria_id ?? null))];
+  const named = ids.filter(id => id !== null).map(id => ({ id, nombre: superCategoryName(id) }))
+    .sort((a, b) => a.nombre.localeCompare(b.nombre, 'es-AR'));
+  const none = ids.includes(null) ? [{ id: null, nombre: 'Sin categoría' }] : [];
+  return emptyFirst ? [...none, ...named] : [...named, ...none];
+}
+function superIndexMarkup(groups, prefix) {
+  if (groups.length < 2) return '';
+  return `<p class="super-index-title">Categorías</p><ul>${groups.map(group => `<li><a href="#${prefix}-${group.id ?? 'none'}" onclick="return jumpSuperGroup('${prefix}-${group.id ?? 'none'}')">${escapeHtml(group.nombre)}<span>${escapeHtml(group.detail)}</span></a></li>`).join('')}</ul>`;
+}
+function jumpSuperGroup(id) {
+  document.getElementById(id)?.scrollIntoView?.({ behavior: 'smooth', block: 'start' });
+  return false;
+}
+function superFilterMarkup(global) {
+  const chips = [['todos', `Todos ${global.productos}`], ['faltan', `Faltan ${global.a_reponer}`], ['vacios', `Vacíos ${global.vacios}`]];
+  return chips.map(([key, label]) => `<button type="button" class="super-filter${superFilter === key ? ' active' : ''}" aria-pressed="${superFilter === key}" onclick="setSuperFilter('${key}')">${label}</button>`).join('');
+}
+function superFilterAccepts(row) {
+  if (superFilter === 'todos' || superFilterKeep.has(row.id) || superStockDrafts.get(row.id)?.dirty || superStockDrafts.get(row.id)?.conflict) return true;
+  if (superFilter === 'faltan') return row.a_comprar > 0;
+  if (superFilter === 'vacios') return row.estado === 'Vacío';
+  return true;
+}
+function setSuperFilter(key) {
+  superFilter = ['todos', 'faltan', 'vacios'].includes(key) ? key : 'todos';
+  superFilterKeep.clear();
+  renderSupermercadoList();
+}
+function superItemMeta(row) {
+  const state = row.estado === 'Vacío' ? '<b class="super-state super-state-empty">Vacío</b>' : row.estado === 'Reponer' ? '<b class="super-state super-state-low">Reponer</b>' : '<b class="super-state super-state-ok">OK</b>';
+  const amount = row.stock_deseado > 0 ? `Hay ${escapeHtml(superNumber(row.stock_actual))} de ${escapeHtml(superQuantity(row.stock_deseado, row.unidad))}`
+    : `Hay ${escapeHtml(superQuantity(row.stock_actual, row.unidad))} · sin deseado`;
+  return `<span class="super-item-meta">${amount} · ${state}</span>`;
+}
 function renderSupermercadoList() {
   if (!supermercadoData) return;
   const { categorias, productos, resumen } = supermercadoData;
   const global = resumen.global;
+  if (!superModeChosen) {
+    superModeChosen = true;
+    superMode = global.a_reponer > 0 || Object.keys(superCompraState().items).length ? 'comprar' : 'revisar';
+  }
   document.getElementById('supermercado-summary').textContent = `${global.productos} productos · ${global.a_reponer} a comprar · ${global.vacios} vacíos · ${global.reponer} reponer · ${global.ok} OK`;
-  document.getElementById('supermercado-general-chart').innerHTML = superCountChart(global, 'Estado general', productos);
-  document.getElementById('supermercado-category-summary').innerHTML = resumen.categorias.filter(cat => cat.productos).map(cat =>
-    `<div><strong>${escapeHtml(cat.nombre)}</strong>${superCountChart(cat, cat.nombre, productos.filter(row => row.categoria_id === cat.id))}</div>`).join('') || '<p class="empty-state">Todavía no hay productos por categoría.</p>';
   const alpha = (a, b) => a.nombre.localeCompare(b.nombre, 'es-AR');
   const categoriasAlpha = [...categorias].sort(alpha);
   const categoriesMarkup = categoriasAlpha.length ? categoriasAlpha.map(cat => `
     <div class="super-category"><span>${escapeHtml(cat.nombre)}</span>
-    <button type="button" data-super-write onclick="editSuperCategory(${cat.id})" aria-label="Editar categoría ${escapeHtml(cat.nombre)}">Editar</button>
+    <button type="button" data-super-write onclick="editSuperCategory(${cat.id})" aria-label="Editar categoría ${escapeHtml(cat.nombre)}">Renombrar</button>
     <button type="button" data-super-write onclick="deleteSuperCategory(${cat.id})" aria-label="Dar de baja categoría ${escapeHtml(cat.nombre)}">Dar de baja</button></div>`).join('') : '<p class="empty-state">Todavía no hay categorías.</p>';
   const categoryList = document.getElementById('supermercado-categories');
   if (categoryList.innerHTML !== categoriesMarkup) categoryList.innerHTML = categoriesMarkup;
@@ -3933,28 +3993,494 @@ function renderSupermercadoList() {
   const previous = select.value;
   const optionsMarkup = '<option value="">Sin categoría</option>' + categoriasAlpha.map(cat => `<option value="${cat.id}">${escapeHtml(cat.nombre)}</option>`).join('');
   if (select.innerHTML !== optionsMarkup) { select.innerHTML = optionsMarkup; select.value = previous; }
-  const query = document.getElementById('supermercado-search').value.trim().toLocaleLowerCase('es-AR');
-  const shown = productos.filter(row => row.producto.toLocaleLowerCase('es-AR').includes(query));
+  const bulkSelect = document.getElementById('super-bulk-category');
+  if (bulkSelect && bulkSelect.innerHTML !== optionsMarkup) { const keep = bulkSelect.value; bulkSelect.innerHTML = optionsMarkup; bulkSelect.value = keep || ''; }
+  const units = document.getElementById('supermercado-unidades');
+  if (units) {
+    const counts = new Map();
+    for (const row of productos) counts.set(row.unidad, (counts.get(row.unidad) || 0) + 1);
+    const unitsMarkup = [...counts].sort((a, b) => b[1] - a[1]).map(([unit]) => `<option value="${escapeHtml(unit)}"></option>`).join('');
+    if (units.innerHTML !== unitsMarkup) units.innerHTML = unitsMarkup;
+  }
+  const filters = document.getElementById('supermercado-filters');
+  const filtersMarkup = superMode === 'revisar' ? superFilterMarkup(global) : '';
+  if (filters.innerHTML !== filtersMarkup) filters.innerHTML = filtersMarkup;
+  renderSuperModes();
+  renderSuperCompras();
+  renderSuperCatalogo();
+  const shown = productos.filter(row => superMatchesQuery(row) && superFilterAccepts(row));
   const content = document.getElementById('supermercado-content');
+  const index = document.getElementById('super-index-revisar');
   const orphanDrafts = [...superStockDrafts].filter(([id, draft]) => draft.dirty && !productos.some(row => row.id === id)).map(([id, draft]) => `<p class="super-orphan" data-super-orphan-id="${id}">El producto #${id} ya no está disponible. Borrador conservado: ${escapeHtml(draft.value)}. <button type="button" onclick="discardSuperStock(${id})">Descartar borrador</button></p>`).join('');
-  if (!productos.length) { content.innerHTML = orphanDrafts + '<p class="empty-state">No hay productos. Usá los botones «+ Agregar categoría» / «+ Agregar producto» de arriba para cargar el primero.</p>'; return; }
-  if (!shown.length) { content.innerHTML = orphanDrafts + '<p class="empty-state">No hay productos que coincidan.</p>'; return; }
-  const groups = resumen.categorias.filter(cat => shown.some(row => row.categoria_id === cat.id)).sort(alpha);
-  if (!groups.length && shown.length) groups.push({ id: null, nombre: 'Sin categoría' });
+  if (!productos.length) { if (index) index.innerHTML = ''; content.innerHTML = orphanDrafts + '<p class="empty-state">No hay productos. Andá a «Catálogo» y tocá «+ Producto» o «+ Varios de una» para cargar los primeros.</p>'; return; }
+  if (!shown.length) { if (index) index.innerHTML = ''; content.innerHTML = orphanDrafts + `<p class="empty-state">${superFilter === 'todos' ? 'No hay productos que coincidan.' : superFilter === 'faltan' ? 'No falta nada 🎉' : 'No hay productos vacíos.'}</p>`; return; }
+  const groups = superSortedGroups(shown);
+  if (index) {
+    const indexMarkup = superIndexMarkup(groups.map(group => {
+      const rows = productos.filter(row => (row.categoria_id ?? null) === group.id);
+      return { ...group, detail: `${rows.filter(row => row.a_comprar > 0).length}/${rows.length}` };
+    }), 'super-group');
+    if (index.innerHTML !== indexMarkup) index.innerHTML = indexMarkup;
+  }
   const markup = orphanDrafts + groups.map(cat => {
-    const rows = shown.filter(row => row.categoria_id === cat.id);
-    return `<section class="super-group" data-super-category-id="${cat.id ?? 'none'}" aria-labelledby="super-group-${cat.id ?? 'none'}"><header class="super-group-head"><h4 id="super-group-${cat.id ?? 'none'}">${escapeHtml(cat.nombre)}</h4><span>${rows.length} producto${rows.length === 1 ? '' : 's'} · ${rows.filter(row => row.a_comprar > 0).length} a comprar</span><button type="button" data-super-write class="super-group-add" onclick="addSuperProductToCategory(${cat.id ?? 'null'})" aria-label="Agregar producto en ${escapeHtml(cat.nombre)}">+</button></header>
+    const rows = shown.filter(row => (row.categoria_id ?? null) === cat.id);
+    const all = productos.filter(row => (row.categoria_id ?? null) === cat.id);
+    return `<section class="super-group" data-super-category-id="${cat.id ?? 'none'}" aria-labelledby="super-group-${cat.id ?? 'none'}"><header class="super-group-head"><h4 id="super-group-${cat.id ?? 'none'}">${escapeHtml(cat.nombre)}</h4><span>${all.filter(row => row.a_comprar > 0).length} de ${all.length} a comprar</span></header>
       <div class="super-group-items">${rows.map(row => {
-        const coverage = superCoverage(row);
         const draft = superStockDrafts.get(row.id);
-        return `<article class="super-item" data-super-product-id="${row.id}"><div class="super-item-main"><strong>${escapeHtml(row.producto)}</strong><span class="super-badge super-badge-${row.estado === 'Vacío' ? 'empty' : row.estado === 'Reponer' ? 'low' : 'ok'}">${escapeHtml(row.estado)}</span><span>Deseado: ${escapeHtml(superQuantity(row.stock_deseado, row.unidad))} · Actual: ${escapeHtml(superQuantity(row.stock_actual, row.unidad))}</span><span>${escapeHtml(coverage.text)}</span>${coverage.percent === null ? '' : `<div class="super-coverage" role="meter" aria-label="Cobertura de ${escapeHtml(row.producto)}" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${Math.round(coverage.percent)}"><span style="width:${coverage.percent}%"></span></div>`}</div>
-        <div class="super-stock-control"><label for="super-stock-${row.id}">Stock actual (${escapeHtml(row.unidad)})</label><div class="super-step-row"><input type="number" data-super-write min="0" max="1000000000" step="any" value="${escapeHtml(draft?.value ?? row.stock_actual)}" id="super-stock-${row.id}" aria-describedby="super-stock-status-${row.id}" oninput="handleSuperStockInput(event, ${row.id})" onblur="handleSuperStockBlur(${row.id}, event)" onkeydown="handleSuperStockKeydown(event, ${row.id})" ${supermercadoWriteAvailable && !supermercadoMutationPending ? '' : 'disabled'}><div class="super-step-actions"><button type="button" data-super-write data-super-step="-1" data-super-stock-target="super-stock-${row.id}" aria-label="Restar 1 al stock actual de ${escapeHtml(row.producto)}" onclick="handleSuperStockStep(${row.id}, -1)">−</button><button type="button" data-super-write data-super-step="1" data-super-stock-target="super-stock-${row.id}" aria-label="Sumar 1 al stock actual de ${escapeHtml(row.producto)}" onclick="handleSuperStockStep(${row.id}, 1)">+</button></div></div><div id="super-stock-status-${row.id}" class="super-stock-status" role="status" aria-live="polite">${superStockStatus(row.id)}</div></div>
-        <div class="super-item-actions"><button type="button" data-super-write onclick="editSuperProduct(${row.id})">Editar</button><button type="button" id="super-history-button-${row.id}" onclick="showSuperHistory(${row.id}, null, this)">Historial</button><button type="button" data-super-write onclick="deleteSuperProduct(${row.id})">Dar de baja</button></div></article>`;
+        return `<article class="super-item" data-super-product-id="${row.id}"><div class="super-item-main"><button type="button" class="super-item-name" id="super-menu-button-${row.id}" onclick="openSuperProductSheet(${row.id}, this)" aria-label="Opciones de ${escapeHtml(row.producto)}">${escapeHtml(row.producto)}</button>${superItemMeta(row)}</div><div class="super-stock-control"><label class="sr-only" for="super-stock-${row.id}">Stock actual de ${escapeHtml(row.producto)} (${escapeHtml(row.unidad)})</label><div class="super-step-row"><button type="button" class="super-step" data-super-write data-super-step="-1" data-super-stock-target="super-stock-${row.id}" aria-label="Restar 1 al stock actual de ${escapeHtml(row.producto)}" onclick="handleSuperStockStep(${row.id}, -1)">−</button><input type="number" inputmode="decimal" data-super-write min="0" max="1000000000" step="any" value="${escapeHtml(draft?.value ?? row.stock_actual)}" id="super-stock-${row.id}" aria-describedby="super-stock-status-${row.id}" oninput="handleSuperStockInput(event, ${row.id})" onblur="handleSuperStockBlur(${row.id}, event)" onkeydown="handleSuperStockKeydown(event, ${row.id})" ${supermercadoWriteAvailable && !supermercadoMutationPending ? '' : 'disabled'}><button type="button" class="super-step" data-super-write data-super-step="1" data-super-stock-target="super-stock-${row.id}" aria-label="Sumar 1 al stock actual de ${escapeHtml(row.producto)}" onclick="handleSuperStockStep(${row.id}, 1)">+</button></div><div id="super-stock-status-${row.id}" class="super-stock-status" role="status" aria-live="polite">${superStockStatus(row.id)}</div></div></article>`;
       }).join('')}</div></section>`;
   }).join('');
   if (document.createElement && content.querySelectorAll) reconcileSupermercadoContent(content, markup);
   else content.innerHTML = markup;
   setSuperWriteAvailable(supermercadoWriteAvailable);
+}
+function renderSuperModes() {
+  const global = supermercadoData?.resumen?.global;
+  for (const mode of SUPER_MODES) {
+    const panel = document.getElementById(`super-panel-${mode}`);
+    if (panel) panel.hidden = superMode !== mode;
+  }
+  document.querySelectorAll('[data-super-mode]').forEach(button => {
+    if (!button?.dataset?.superMode) return;
+    const active = button.dataset.superMode === superMode;
+    button.classList?.toggle('active', active);
+    button.setAttribute?.('aria-pressed', String(active));
+  });
+  const count = document.getElementById('super-mode-count-comprar');
+  if (count) count.textContent = global ? String(global.a_reponer) : '';
+  const view = document.getElementById('view-supermercado');
+  if (view?.dataset) view.dataset.superMode = superMode;
+}
+function setSuperMode(mode) {
+  if (!SUPER_MODES.includes(mode)) return;
+  superModeChosen = true;
+  superMode = mode;
+  superFilterKeep.clear();
+  if (supermercadoData) renderSupermercadoList();
+  else renderSuperModes();
+}
+
+// ── Comprar: tildes locales + lote ──
+function superStorage() {
+  try { return typeof localStorage === 'undefined' ? null : localStorage; } catch (_) { return null; }
+}
+function superCompraState() {
+  const storage = superStorage();
+  if (!storage) return superCompraMemory;
+  try {
+    const parsed = JSON.parse(storage.getItem(SUPER_COMPRA_KEY) || 'null');
+    if (parsed && typeof parsed.items === 'object' && parsed.items) return { items: parsed.items, pending: parsed.pending || null };
+  } catch (_) { /* estado corrupto: se descarta */ }
+  return { items: {}, pending: null };
+}
+function saveSuperCompraState(state) {
+  superCompraMemory = state;
+  const storage = superStorage();
+  try { storage?.setItem(SUPER_COMPRA_KEY, JSON.stringify(state)); } catch (_) { /* sin almacenamiento: queda en memoria */ }
+}
+function superCompraRows() {
+  if (!supermercadoData) return [];
+  const ticks = superCompraState().items;
+  return supermercadoData.productos.filter(row => row.a_comprar > 0 || Object.prototype.hasOwnProperty.call(ticks, row.id));
+}
+function updateSuperCompraBar() {
+  const save = document.getElementById('super-compra-save');
+  const count = document.getElementById('super-compra-count');
+  if (!save || !count) return;
+  const state = superCompraState();
+  const ticked = Object.keys(state.items).length;
+  const total = superCompraRows().length;
+  const offline = !supermercadoWriteAvailable && (ticked || state.pending);
+  count.textContent = offline ? 'Sin señal: los tildes quedan guardados en este celular.'
+    : state.pending ? `Compra sin confirmar (${state.pending.items.length}).`
+    : ticked ? `${ticked} de ${total} en el carrito` : 'Tildá lo que metés al carrito.';
+  save.textContent = state.pending ? 'Reintentar guardado' : ticked ? `Guardar compra (${ticked})` : 'Guardar compra';
+  save.disabled = !supermercadoWriteAvailable || supermercadoMutationPending || (!ticked && !state.pending);
+  const clear = document.getElementById('super-compra-clear');
+  if (clear) clear.disabled = !ticked || Boolean(state.pending);
+}
+function renderSuperCompras() {
+  const target = document.getElementById('supermercado-compras');
+  if (!target || !supermercadoData) return;
+  const state = superCompraState();
+  const ticks = state.items;
+  const pendingIds = new Set((state.pending?.items || []).map(item => item.id));
+  const rows = superCompraRows().filter(superMatchesQuery);
+  const index = document.getElementById('super-index-comprar');
+  if (!superCompraRows().length) {
+    target.innerHTML = '<p class="empty-state super-empty-big">No falta nada 🎉<br><button type="button" class="super-chip-btn" onclick="setSuperMode(\'revisar\')">Revisar qué hay en casa</button></p>';
+    if (index) index.innerHTML = '';
+    updateSuperCompraBar();
+    return;
+  }
+  if (!rows.length) { target.innerHTML = '<p class="empty-state">No hay productos que coincidan.</p>'; if (index) index.innerHTML = ''; updateSuperCompraBar(); return; }
+  const groups = superSortedGroups(rows);
+  if (index) index.innerHTML = superIndexMarkup(groups.map(group => {
+    const items = rows.filter(row => (row.categoria_id ?? null) === group.id);
+    return { ...group, detail: `${items.filter(row => !Object.prototype.hasOwnProperty.call(ticks, row.id)).length}` };
+  }), 'super-buy-group');
+  const active = document.activeElement?.dataset?.superBuy;
+  target.innerHTML = groups.map(group => {
+    const items = rows.filter(row => (row.categoria_id ?? null) === group.id);
+    const isTicked = row => Object.prototype.hasOwnProperty.call(ticks, row.id) || pendingIds.has(row.id);
+    const ordered = [...items.filter(row => !isTicked(row)), ...items.filter(isTicked)];
+    const left = items.filter(row => !isTicked(row)).length;
+    return `<section class="super-buy-group"><h4 id="super-buy-group-${group.id ?? 'none'}">${escapeHtml(group.nombre)} <span>${left ? `faltan ${left}` : 'listo ✓'}</span></h4><ul>${ordered.map(row => {
+      const done = isTicked(row);
+      const custom = ticks[row.id];
+      const qty = custom != null ? `compré ${superQuantity(custom, row.unidad)}` : row.a_comprar > 0 ? `llevar ${superQuantity(row.a_comprar, row.unidad)}` : 'ya está completo';
+      return `<li><label class="super-buy-row${done ? ' done' : ''}"><input type="checkbox" data-super-buy="${row.id}" ${done ? 'checked' : ''} ${pendingIds.has(row.id) ? 'disabled' : ''} onchange="toggleSuperCompra(${row.id})"><span class="super-buy-name">${escapeHtml(row.producto)}</span><span class="super-buy-qty">${escapeHtml(qty)}</span></label></li>`;
+    }).join('')}</ul></section>`;
+  }).join('');
+  if (active) document.querySelector?.(`[data-super-buy="${active}"]`)?.focus?.({ preventScroll: true });
+  updateSuperCompraBar();
+}
+function toggleSuperCompra(id) {
+  const state = superCompraState();
+  if (state.pending?.items.some(item => item.id === id)) return;
+  if (Object.prototype.hasOwnProperty.call(state.items, id)) delete state.items[id];
+  else state.items[id] = null;
+  saveSuperCompraState(state);
+  renderSuperCompras();
+}
+function clearSuperCompra() {
+  const state = superCompraState();
+  const count = Object.keys(state.items).length;
+  if (!count || state.pending) return;
+  if (typeof confirm === 'function' && !confirm(`¿Destildar los ${count} productos del carrito?`)) return;
+  saveSuperCompraState({ items: {}, pending: null });
+  renderSuperCompras();
+}
+function superListaTexto() {
+  const ticks = superCompraState().items;
+  const rows = (supermercadoData?.productos || []).filter(row => row.a_comprar > 0 && !Object.prototype.hasOwnProperty.call(ticks, row.id));
+  if (!rows.length) return '';
+  const groups = superSortedGroups(rows);
+  return [`Lista del súper (${rows.length})`, ...groups.map(group => [`\n${group.nombre}`,
+    ...rows.filter(row => (row.categoria_id ?? null) === group.id).map(row => `• ${row.producto}: ${superQuantity(row.a_comprar, row.unidad)}`)].join('\n'))].join('\n');
+}
+async function shareSuperLista() {
+  const text = superListaTexto();
+  if (!text) { superStatus('No falta nada para compartir.'); return; }
+  try {
+    if (typeof navigator !== 'undefined' && navigator.share) { await navigator.share({ title: 'Lista del súper', text }); superStatus('Lista compartida.'); return; }
+    if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) { await navigator.clipboard.writeText(text); superStatus('Lista copiada. Pegala en WhatsApp.'); return; }
+    throw new Error('Este navegador no permite compartir ni copiar.');
+  } catch (error) {
+    if (error?.name === 'AbortError') return;
+    superStatus(`No se pudo compartir: ${error.message}`, true);
+  }
+}
+function openSuperDialog(dialog) {
+  if (!dialog) return;
+  if (dialog.open) return;
+  if (typeof dialog.showModal === 'function') dialog.showModal();
+  else dialog.open = true;
+}
+function closeSuperDialog(dialog) {
+  if (!dialog?.open) return;
+  if (typeof dialog.close === 'function') dialog.close();
+  else dialog.open = false;
+}
+function openSuperCompraDialog() {
+  const state = superCompraState();
+  if (state.pending) { saveSuperCompra(); return; }
+  if (!requireSuperWrite()) return;
+  const ids = Object.keys(state.items).map(Number);
+  if (!ids.length) return;
+  const rows = ids.map(id => supermercadoData.productos.find(row => row.id === id)).filter(Boolean);
+  document.getElementById('super-compra-title').textContent = `Guardar compra (${rows.length})`;
+  document.getElementById('super-compra-items').innerHTML = rows.length ? `<ul class="super-compra-list">${rows.map(row => {
+    const custom = state.items[row.id];
+    const suggested = row.a_comprar > 0 ? row.a_comprar : 0;
+    return `<li><span><strong>${escapeHtml(row.producto)}</strong><small>Tenías ${escapeHtml(superQuantity(row.stock_actual, row.unidad))} · querés ${escapeHtml(superQuantity(row.stock_deseado, row.unidad))}</small></span><label>Compré <input type="number" inputmode="decimal" min="0" step="any" data-super-compra-id="${row.id}" data-super-compra-default="${suggested}" value="${custom != null ? custom : suggested}"> ${escapeHtml(row.unidad)}</label></li>`;
+  }).join('')}</ul>` : '<p class="empty-state">Los productos tildados ya no existen. Destildalos.</p>';
+  openSuperDialog(document.getElementById('supermercado-compra-dialog'));
+}
+function closeSuperCompraDialog() {
+  closeSuperDialog(document.getElementById('supermercado-compra-dialog'));
+}
+function superCompraItemsFromDialog(state) {
+  const items = [];
+  const inputs = [...(document.querySelectorAll('[data-super-compra-id]') || [])];
+  const seen = new Set();
+  for (const input of inputs) {
+    const id = Number(input.dataset.superCompraId);
+    seen.add(id);
+    const raw = String(input.value).trim().replace(',', '.');
+    if (raw === input.dataset.superCompraDefault || raw === '') { items.push({ id }); state.items[id] = null; continue; }
+    if (!validSuperStock(raw)) throw new Error('Revisá las cantidades compradas (números de 0 en adelante).');
+    if (Number(raw) === 0) { delete state.items[id]; continue; }
+    items.push({ id, cantidad: Number(raw) });
+    state.items[id] = Number(raw);
+  }
+  for (const key of Object.keys(state.items)) {
+    const id = Number(key);
+    if (!seen.has(id)) items.push(state.items[key] == null ? { id } : { id, cantidad: state.items[key] });
+  }
+  return items;
+}
+function superLoteId() {
+  try { if (typeof crypto !== 'undefined' && crypto.randomUUID) return crypto.randomUUID(); } catch (_) { /* fallback */ }
+  return `lote-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+}
+function superCompraSummary(result) {
+  const rows = result.resultados || [];
+  const updated = rows.filter(row => row.estado === 'actualizado');
+  const already = rows.filter(row => row.estado === 'sin_cambios');
+  const missing = rows.filter(row => row.estado === 'omitido');
+  const parts = [`Compra guardada: ${updated.length} producto${updated.length === 1 ? '' : 's'} actualizado${updated.length === 1 ? '' : 's'}.`];
+  if (already.length) parts.push(`${already.map(row => row.producto).join(', ')} ya estaba${already.length === 1 ? '' : 'n'} completo${already.length === 1 ? '' : 's'} (lo cargó otro celular).`);
+  if (missing.length) parts.push(`${missing.length} ya no existe${missing.length === 1 ? '' : 'n'} en el catálogo.`);
+  return parts.join(' ');
+}
+async function saveSuperCompra() {
+  if (!requireSuperWrite()) return false;
+  const state = superCompraState();
+  if (!state.pending) {
+    let items;
+    try { items = superCompraItemsFromDialog(state); } catch (error) { superStatus(error.message, true); return false; }
+    if (!items.length) { saveSuperCompraState(state); closeSuperCompraDialog(); renderSuperCompras(); return false; }
+    state.pending = { lote_id: superLoteId(), items };
+    saveSuperCompraState(state);
+  }
+  closeSuperCompraDialog();
+  supermercadoMutationPending = true;
+  setSuperWriteAvailable(supermercadoWriteAvailable);
+  superStatus('Guardando compra…');
+  try {
+    while (supermercadoLoadPromise) await supermercadoLoadPromise;
+    const result = await superRequest('POST', '/api/supermercado/compras', state.pending);
+    if (!Array.isArray(result?.resultados) || result.lote_id !== state.pending.lote_id) throw new Error('Respuesta de compra inválida.');
+    const next = superCompraState();
+    for (const item of state.pending.items) delete next.items[item.id];
+    next.pending = null;
+    saveSuperCompraState(next);
+    const message = superCompraSummary(result);
+    const box = document.getElementById('super-compra-result');
+    if (box) { box.textContent = message; box.hidden = false; }
+    supermercadoDeferredRefresh = false;
+    const loaded = await loadSupermercado();
+    superStatus(loaded ? message : `${message} No se pudo releer el stock; revisá la conexión.`, !loaded);
+    return true;
+  } catch (error) {
+    if (error.status === 401 || error.status === 403) { ++supermercadoLoadRevision; setSuperWriteAvailable(false); }
+    if (error.status === 400) {
+      const next = superCompraState();
+      next.pending = null;
+      saveSuperCompraState(next);
+      superStatus(`La compra no se guardó (${error.message}). Tus tildes siguen acá; revisá las cantidades.`, true);
+    } else {
+      superStatus(`No se pudo confirmar la compra: ${error.message}. Tus tildes quedan guardados en este celular; tocá «Reintentar guardado» (no se suma dos veces).`, true);
+    }
+    return false;
+  } finally {
+    supermercadoMutationPending = false;
+    setSuperWriteAvailable(supermercadoWriteAvailable);
+    renderSuperCompras();
+    if (supermercadoStockQueue.length) startSuperStockQueue();
+  }
+}
+
+// ── Revisar: hoja de acciones por producto ──
+function openSuperProductSheet(id, origin = null) {
+  const row = supermercadoData?.productos.find(item => item.id === id);
+  if (!row) return;
+  superSheetProductId = id;
+  superSheetOrigin = origin;
+  document.getElementById('super-sheet-title').textContent = row.producto;
+  document.getElementById('super-sheet-meta').textContent = `${superCategoryName(row.categoria_id)} · tenés ${superQuantity(row.stock_actual, row.unidad)} de ${superQuantity(row.stock_deseado, row.unidad)}`;
+  const write = supermercadoWriteAvailable && !supermercadoMutationPending ? '' : 'disabled';
+  document.getElementById('super-sheet-actions').innerHTML = [
+    `<button type="button" data-super-write ${write} onclick="setSuperStockFromSheet(${id}, 0)">Se acabó (poner en 0)</button>`,
+    `<button type="button" data-super-write ${write} onclick="setSuperStockFromSheet(${id}, ${row.stock_deseado})">Lo tengo completo (${escapeHtml(superQuantity(row.stock_deseado, row.unidad))})</button>`,
+    `<button type="button" data-super-write ${write} onclick="closeSuperProductSheet(false); editSuperProduct(${id})">Editar producto</button>`,
+    `<button type="button" id="super-history-button-${id}" onclick="closeSuperProductSheet(false); showSuperHistory(${id}, null, document.getElementById('super-menu-button-${id}'))">Historial</button>`,
+    `<button type="button" class="super-danger" data-super-write ${write} onclick="closeSuperProductSheet(false); deleteSuperProduct(${id})">Dar de baja</button>`,
+  ].join('');
+  openSuperDialog(document.getElementById('supermercado-product-sheet'));
+}
+function closeSuperProductSheet(restoreFocus = true) {
+  closeSuperDialog(document.getElementById('supermercado-product-sheet'));
+  if (restoreFocus) (superSheetOrigin?.isConnected === false ? document.getElementById(`super-menu-button-${superSheetProductId}`) : superSheetOrigin)?.focus?.();
+}
+function setSuperStockFromSheet(id, value) {
+  closeSuperProductSheet();
+  const input = document.getElementById(`super-stock-${id}`);
+  if (!input || input.disabled) return;
+  input.value = String(value);
+  handleSuperStockInput({ target: input }, id);
+  saveSuperStock(id);
+}
+
+// ── Catálogo ──
+function renderSuperCatalogo() {
+  const target = document.getElementById('supermercado-catalogo');
+  if (!target || !supermercadoData) return;
+  const { categorias, productos } = supermercadoData;
+  const rows = productos.filter(superMatchesQuery);
+  const write = supermercadoWriteAvailable && !supermercadoMutationPending ? '' : 'disabled';
+  const groups = superSortedGroups(rows, { emptyFirst: true });
+  const searching = Boolean(document.getElementById('supermercado-search').value?.trim());
+  if (!searching) for (const cat of categorias) if (!groups.some(group => group.id === cat.id)) groups.push({ id: cat.id, nombre: cat.nombre, empty: true });
+  const markup = groups.map(group => {
+    const items = rows.filter(row => (row.categoria_id ?? null) === group.id);
+    return `<section class="super-cat-group${group.id === null ? ' super-cat-none' : ''}"><header class="super-group-head"><h4>${escapeHtml(group.nombre)} <span>(${items.length})</span></h4><button type="button" data-super-write ${write} class="super-group-add" onclick="addSuperProductToCategory(${group.id ?? 'null'})" aria-label="Agregar producto en ${escapeHtml(group.nombre)}">+</button></header>
+      ${group.id === null && items.length ? '<p class="super-hint">Estos productos no tienen categoría: tocá «Editar» para asignarles una.</p>' : ''}
+      ${items.length ? `<ul class="super-cat-list">${items.map(row => `<li><span class="super-cat-name">${escapeHtml(row.producto)}</span><span class="super-cat-meta">quiero ${escapeHtml(superQuantity(row.stock_deseado, row.unidad))}</span><button type="button" data-super-write ${write} onclick="editSuperProduct(${row.id})" aria-label="Editar ${escapeHtml(row.producto)}">Editar</button></li>`).join('')}</ul>` : '<p class="empty-state">Sin productos.</p>'}</section>`;
+  }).join('') || '<p class="empty-state">No hay productos que coincidan.</p>';
+  if (target.innerHTML !== markup) target.innerHTML = markup;
+}
+function openSuperCategoryEditor() {
+  if (!requireSuperWrite()) return;
+  const editor = document.getElementById('supermercado-category-editor');
+  editor.open = true;
+  const form = document.getElementById('supermercado-category-form');
+  form.reset?.();
+  form.elements?.nombre?.focus?.();
+}
+function setSuperUnit(unit) {
+  const input = document.getElementById('supermercado-product-form')?.elements?.unidad;
+  if (!input || input.disabled) return;
+  input.value = unit;
+  input.focus?.();
+}
+function superDuplicates(name, exceptId = null) {
+  const key = superNormalizeName(name);
+  if (!key || !supermercadoData) return [];
+  return supermercadoData.productos.filter(row => row.id !== exceptId && superNormalizeName(row.producto) === key);
+}
+function updateSuperDuplicateHint() {
+  const form = document.getElementById('supermercado-product-form');
+  const hint = document.getElementById('super-product-duplicate');
+  if (!form?.elements || !hint) return;
+  const id = form.elements.id.value ? Number(form.elements.id.value) : null;
+  const dups = superDuplicates(form.elements.producto.value, id);
+  hint.textContent = dups.length ? `Ojo: ya existe «${dups[0].producto}» en ${superCategoryName(dups[0].categoria_id)}.` : '';
+}
+
+// ── Catálogo: alta de varios de una ──
+const SUPER_UNIT_ALIASES = { u: 'u', un: 'u', uni: 'u', unidad: 'u', unidades: 'u', kg: 'kg', kgs: 'kg', kilo: 'kg', kilos: 'kg',
+  g: 'g', gr: 'g', grs: 'g', gramo: 'g', gramos: 'g', l: 'L', lt: 'L', lts: 'L', litro: 'L', litros: 'L', ml: 'ml', cc: 'ml',
+  pack: 'pack', packs: 'pack', paquete: 'paquete', paquetes: 'paquete', caja: 'caja', cajas: 'caja', frasco: 'frasco', lata: 'lata', latas: 'lata', rollo: 'rollo', rollos: 'rollo' };
+function parseSuperBulk(text, productos = []) {
+  const existing = new Map(productos.map(row => [superNormalizeName(row.producto), row]));
+  const seen = new Set();
+  const rows = [];
+  for (const rawLine of String(text).split(/\r?\n/)) {
+    const line = rawLine.replace(/^\s*(?:[-•*·]|\d+[.)])\s+/, '').trim();
+    if (!line) continue;
+    let name = line, qty = '1', unit = 'u';
+    // «;», tab o coma separan campos; la coma entre dígitos es decimal (1,5 kg).
+    const parts = line.split(/\s*(?:;|\t|(?<!\d),|,(?!\d))\s*/).filter(Boolean);
+    const tail = parts.length > 1 ? parts.slice(1).join(' ') : null;
+    if (tail !== null) name = parts[0];
+    const source = tail !== null ? tail : line;
+    const match = tail !== null ? source.match(/^(\d+(?:[.,]\d+)?)?\s*(.*)$/) : source.match(/^(.*?)\s+(\d+(?:[.,]\d+)?)\s*([^\d\s][^\s]{0,23})?$/);
+    if (tail !== null && match) {
+      if (match[1]) qty = match[1].replace(',', '.');
+      if (match[2]) unit = match[2].trim();
+    } else if (tail === null && match) {
+      name = match[1];
+      qty = match[2].replace(',', '.');
+      if (match[3]) unit = match[3];
+    }
+    unit = SUPER_UNIT_ALIASES[superNormalizeName(unit)] || unit.slice(0, 24);
+    name = name.trim().slice(0, 120);
+    if (name) name = name.charAt(0).toLocaleUpperCase('es-AR') + name.slice(1);
+    const key = superNormalizeName(name);
+    const dup = existing.get(key);
+    const repeated = seen.has(key);
+    seen.add(key);
+    const valid = Boolean(name) && validSuperStock(qty);
+    rows.push({ producto: name, stock_deseado: valid ? Number(qty) : null, unidad: unit,
+      include: valid && !dup && !repeated,
+      warning: !valid ? 'Cantidad inválida' : dup ? `Ya existe en ${dup.categoria || 'Sin categoría'}` : repeated ? 'Repetido en la lista' : '' });
+  }
+  return rows;
+}
+function openSuperBulk() {
+  if (!requireSuperWrite()) return;
+  superBulkRows = [];
+  document.getElementById('super-bulk-text').value = '';
+  document.getElementById('super-bulk-status').textContent = '';
+  renderSuperBulkPreview();
+  openSuperDialog(document.getElementById('supermercado-bulk-dialog'));
+  document.getElementById('super-bulk-text').focus?.();
+}
+function closeSuperBulk() {
+  closeSuperDialog(document.getElementById('supermercado-bulk-dialog'));
+}
+function renderSuperBulkPreview() {
+  const previous = new Map(superBulkRows.map(row => [superNormalizeName(row.producto), row.include]));
+  superBulkRows = parseSuperBulk(document.getElementById('super-bulk-text').value, supermercadoData?.productos || []);
+  for (const row of superBulkRows) {
+    const key = superNormalizeName(row.producto);
+    if (previous.has(key) && row.stock_deseado !== null) row.include = previous.get(key);
+  }
+  const preview = document.getElementById('super-bulk-preview');
+  preview.innerHTML = superBulkRows.length ? `<ul class="super-bulk-list">${superBulkRows.map((row, index) => `<li class="${row.include ? '' : 'excluded'}"><label><input type="checkbox" ${row.include ? 'checked' : ''} ${row.stock_deseado === null ? 'disabled' : ''} onchange="toggleSuperBulkRow(${index})"> <strong>${escapeHtml(row.producto)}</strong> · quiero ${row.stock_deseado === null ? '—' : escapeHtml(superQuantity(row.stock_deseado, row.unidad))}</label>${row.warning ? ` <span class="super-hint">${escapeHtml(row.warning)}</span>` : ''}</li>`).join('')}</ul>` : '';
+  updateSuperBulkButton();
+}
+function toggleSuperBulkRow(index) {
+  if (!superBulkRows[index] || superBulkRows[index].stock_deseado === null) return;
+  superBulkRows[index].include = !superBulkRows[index].include;
+  const item = document.getElementById('super-bulk-preview').querySelectorAll?.('li')?.[index];
+  item?.classList?.toggle('excluded', !superBulkRows[index].include);
+  updateSuperBulkButton();
+}
+function updateSuperBulkButton() {
+  const count = superBulkRows.filter(row => row.include).length;
+  const button = document.getElementById('super-bulk-save');
+  button.textContent = count ? `Agregar ${count}` : 'Agregar';
+  button.disabled = !count || !supermercadoWriteAvailable || supermercadoMutationPending;
+}
+async function saveSuperBulk() {
+  if (!requireSuperWrite()) return false;
+  const rows = superBulkRows.filter(row => row.include);
+  if (!rows.length) return false;
+  const categoryValue = document.getElementById('super-bulk-category').value;
+  const categoria_id = categoryValue ? Number(categoryValue) : null;
+  const status = document.getElementById('super-bulk-status');
+  const failed = [];
+  let saved = 0;
+  supermercadoMutationPending = true;
+  setSuperWriteAvailable(supermercadoWriteAvailable);
+  try {
+    while (supermercadoLoadPromise) await supermercadoLoadPromise;
+    for (const row of rows) {
+      status.textContent = `Agregando ${saved + failed.length + 1} de ${rows.length}…`;
+      try {
+        await superRequest('POST', '/api/supermercado/productos', { producto: row.producto, unidad: row.unidad, categoria_id,
+          stock_deseado: row.stock_deseado, stock_actual: 0 });
+        saved++;
+      } catch (error) {
+        if (error.status === 401 || error.status === 403) throw error;
+        failed.push({ row, message: error.message });
+      }
+    }
+  } catch (error) {
+    ++supermercadoLoadRevision;
+    setSuperWriteAvailable(false);
+    status.textContent = `${error.message} Se agregaron ${saved}.`;
+  } finally {
+    supermercadoMutationPending = false;
+    supermercadoDeferredRefresh = false;
+    await loadSupermercado();
+    setSuperWriteAvailable(supermercadoWriteAvailable);
+  }
+  const message = `Se agregaron ${saved} producto${saved === 1 ? '' : 's'}${categoria_id ? ` en ${superCategoryName(categoria_id)}` : ''}.`;
+  if (failed.length) {
+    document.getElementById('super-bulk-text').value = failed.map(item => `${item.row.producto} ${item.row.stock_deseado} ${item.row.unidad}`).join('\n');
+    renderSuperBulkPreview();
+    status.textContent = `${message} No se pudieron agregar ${failed.length}: ${failed.map(item => `${item.row.producto} (${item.message})`).join(', ')}.`;
+    superStatus(status.textContent, true);
+    return false;
+  }
+  closeSuperBulk();
+  superStatus(message);
+  return true;
 }
 async function superMutate(method, path, payload, success) {
   if (!requireSuperWrite()) return false;
@@ -4002,23 +4528,36 @@ function editSuperCategory(id) {
 }
 function addSuperProductToCategory(categoriaId) {
   if (!requireSuperWrite()) return;
-  document.getElementById('supermercado-product-editor').open = true;
   const form = document.getElementById('supermercado-product-form');
   form.reset();
   form.elements.categoria_id.value = categoriaId === null ? '' : String(categoriaId);
+  if (form.elements.stock_deseado) form.elements.stock_deseado.value = '1';
+  if (form.elements.stock_actual) form.elements.stock_actual.value = '0';
+  setSuperProductDialogMode(false);
+  openSuperDialog(document.getElementById('supermercado-product-editor'));
+  refreshSuperStockStepButtons();
   form.elements.producto.focus();
 }
 function editSuperProduct(id) {
   if (!requireSuperWrite()) return;
   const row = supermercadoData?.productos.find(item => item.id === id);
   if (!row) return;
-  document.getElementById('supermercado-product-editor').open = true;
   const form = document.getElementById('supermercado-product-form');
   for (const key of ['id', 'producto', 'unidad', 'stock_deseado', 'stock_actual']) form.elements[key].value = row[key];
   form.elements.categoria_id.value = row.categoria_id ?? '';
   form.dataset.version = String(row.version);
+  setSuperProductDialogMode(true);
+  openSuperDialog(document.getElementById('supermercado-product-editor'));
   refreshSuperStockStepButtons();
   form.elements.producto.focus();
+}
+function setSuperProductDialogMode(editing) {
+  const title = document.getElementById('super-product-title');
+  if (title) title.textContent = editing ? 'Editar producto' : 'Nuevo producto';
+  const another = document.getElementById('super-product-another');
+  if (another) another.hidden = editing;
+  const hint = document.getElementById('super-product-duplicate');
+  if (hint) hint.textContent = '';
 }
 async function deleteSuperCategory(id) {
   if (!requireSuperWrite()) return;
@@ -4067,6 +4606,7 @@ function handleSuperStockInput(event, id) {
   const row = supermercadoData?.productos.find(item => item.id === id);
   if (!row) return;
   const value = event.target.value;
+  superFilterKeep.add(id);
   let draft = superStockDrafts.get(id);
   if (!draft) { draft = { value, version: row.version, dirty: true, saving: false, conflict: false, error: '', timer: null }; superStockDrafts.set(id, draft); }
   draft.value = value;
@@ -4344,9 +4884,9 @@ function renderSuperHistory() {
   document.getElementById('super-history-chart').innerHTML = superHistoryChart(superHistoryRows, unit);
   document.getElementById('super-history-events').innerHTML = superHistoryRows.length ? `<ol class="super-events">${[...superHistoryRows].sort((a,b) => b.fecha_utc.localeCompare(a.fecha_utc) || b.id - a.id).map(event => {
     const before = event.antes, after = event.despues;
-    const operation = { alta: 'Alta', stock: 'Cambio de stock', edicion: 'Edición de producto', categoria_baja: 'Categoría dada de baja', baja: 'Baja de producto' }[event.operacion] || event.operacion;
+    const operation = { alta: 'Alta', stock: 'Cambio de stock', compra: 'Compra en el súper', edicion: 'Edición de producto', categoria_baja: 'Categoría dada de baja', baja: 'Baja de producto' }[event.operacion] || event.operacion;
     const qty = (value, snapshot) => value == null ? '—' : escapeHtml(superQuantity(value, snapshot?.unidad || unit));
-    const detail = event.operacion === 'stock' ? `Stock actual: ${qty(before?.stock_actual, before)} → ${qty(after?.stock_actual, after)}` :
+    const detail = event.operacion === 'stock' || event.operacion === 'compra' ? `Stock actual: ${qty(before?.stock_actual, before)} → ${qty(after?.stock_actual, after)}` :
       `Antes: ${escapeHtml(superHistoryLabel(before?.producto))} · actual ${qty(before?.stock_actual, before)} · deseado ${qty(before?.stock_deseado, before)}. Después: ${escapeHtml(superHistoryLabel(after?.producto))} · actual ${qty(after?.stock_actual, after)} · deseado ${qty(after?.stock_deseado, after)}.`;
     return `<li><time datetime="${escapeHtml(event.fecha_utc)}">${escapeHtml(superHistoryDate(event.fecha_utc))}</time><strong>${escapeHtml(operation)}</strong><p>${detail}</p>${before && after && before.unidad !== after.unidad ? `<p>Unidad: ${escapeHtml(before.unidad)} → ${escapeHtml(after.unidad)}</p>` : ''}${before && after && before.categoria_id !== after.categoria_id ? `<p>Categoría: ${escapeHtml(superHistoryCategoryLabel(before))} → ${escapeHtml(superHistoryCategoryLabel(after))}</p>` : ''}</li>`;
   }).join('')}</ol>` : '<p class="empty-state">Sin cambios registrados.</p>';
@@ -4361,7 +4901,7 @@ function closeSuperHistory() {
   superHistoryCursor = null;
   superHistoryRows = [];
   superHistoryPagePending = false;
-  const returnTarget = superHistoryOrigin?.isConnected === false ? document.getElementById(`super-history-button-${id}`) : superHistoryOrigin;
+  const returnTarget = superHistoryOrigin?.isConnected === false ? document.getElementById(`super-menu-button-${id}`) : superHistoryOrigin;
   returnTarget?.focus?.();
   superHistoryOrigin = null;
 }
@@ -4413,6 +4953,12 @@ async function downloadSupermercadoPdf() {
 }
 function handleSuperFormReset(event) {
   delete event.currentTarget.dataset.version;
+  // Ojo: form.id devolvería el <input name="id">, por eso se compara el nodo.
+  if (event.currentTarget === document.getElementById('supermercado-product-form')) {
+    closeSuperDialog(document.getElementById('supermercado-product-editor'));
+    const hint = document.getElementById('super-product-duplicate');
+    if (hint) hint.textContent = '';
+  }
   if (typeof setTimeout === 'function') setTimeout(refreshSuperStockStepButtons, 0);
 }
 document.getElementById('supermercado-category-form')?.addEventListener('reset', handleSuperFormReset);
@@ -4456,9 +5002,24 @@ document.getElementById('supermercado-product-form')?.addEventListener('submit',
     if (!/^\d+$/.test(form.dataset.version || '')) { superStatus('Recargá el producto antes de guardar.', true); return; }
     payload.expected_version = Number(form.dataset.version);
   }
-  if (await superMutate(id ? 'PATCH' : 'POST', `/api/supermercado/productos${id ? '/' + id : ''}`, payload, 'Producto guardado.')) form.reset();
+  const another = !id && event.submitter?.value === 'otro';
+  if (await superMutate(id ? 'PATCH' : 'POST', `/api/supermercado/productos${id ? '/' + id : ''}`, payload,
+    another ? `«${payload.producto}» agregado. Cargá el siguiente.` : 'Producto guardado.')) {
+    if (!another) { form.reset(); return; }
+    // «Guardar y agregar otro»: el diálogo queda abierto con la misma
+    // categoría y unidad, listo para tipear el próximo nombre.
+    form.elements.producto.value = '';
+    form.elements.stock_deseado.value = '1';
+    form.elements.stock_actual.value = '0';
+    const hint = document.getElementById('super-product-duplicate');
+    if (hint) hint.textContent = `«${payload.producto}» agregado.`;
+    refreshSuperStockStepButtons();
+    form.elements.producto.focus();
+  }
 });
 document.getElementById('super-history-x')?.addEventListener('click', closeSuperHistory);
+document.getElementById('supermercado-product-editor')?.addEventListener('cancel', event => { event.preventDefault(); document.getElementById('supermercado-product-form').reset(); });
+document.getElementById('supermercado-product-sheet')?.addEventListener('cancel', event => { event.preventDefault(); closeSuperProductSheet(); });
 document.getElementById('super-history-close')?.addEventListener('click', closeSuperHistory);
 document.getElementById('supermercado-history')?.addEventListener('cancel', event => { event.preventDefault(); closeSuperHistory(); });
 document.getElementById('supermercado-history-next')?.addEventListener('click', () => {
