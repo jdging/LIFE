@@ -58,6 +58,10 @@ El dashboard (`app.js`) solo conoce la primera capa: llama a rutas relativas
 | `GET /api/expenses?month=YYYY-MM` | `month` opcional | `{"expenses":[...]}`; excluye bajas lógicas |
 | `POST /api/expenses` | `fecha`, `monto`, `moneda`, `categoria`, `subcategoria`, `medio_pago`, `pagado_por`, `descripcion_original`, `tipo_proporcion`, `proporcion_jd`, `proporcion_pinki`, `cuotas_total` | `201 {"expenses":[...]}`; una fila por cuota |
 | `PATCH /api/expenses/:id` | Subconjunto no vacío de los campos del alta, **excepto `cuotas_total`** | `{"expense":{...}}`; `404` si no existe o está borrado |
+| `grupo` en gastos | Alta y PATCH aceptan `grupo` (manual; `null` en PATCH = automático). `categoria` es opcional en el alta | Toda lectura de gasto trae `grupo` y `grupo_origen` |
+| `POST /api/expenses/grupo-sugerido` | `descripcion` | `{"grupo":"…","grupo_origen":"…"}`; no escribe |
+| `POST /api/debts` | `fecha` (no futura), `deudor` (JD/Pinki), `monto`, `nota` | `201 {"debt":{...}}`; suma a la deuda, no a gastos |
+| `POST /api/debts/:id/saldar`, `DELETE /api/debts/:id` | Sin cuerpo | `{"debt":{...}}` / `{"deleted":true,"id":N}`; `404` no existe, `409` ya saldada |
 | `DELETE /api/expenses/:id` | Sin cuerpo | `{"deleted":true,"id":N}` |
 | `POST /api/expenses/:id/saldar` | Sin cuerpo | `{"expense":{...}}`; `404` si no existe, `409` si ya está borrado, ya saldado, o `pagado_por='Común'` |
 | `POST /api/expenses/saldar-todas` | Sin cuerpo | `{"expenses":[...],"count":N,"total":F}`; `409` si no había ninguna deuda pendiente. Salda EXACTAMENTE el mismo universo que la deuda neta (`getDebtRows()`/`debt_pending_through_month`): gastos activos pagados por `JD`/`Pinki`, no saldados, cuya CONTRAPARTE tenga proporción > 0 — un gasto pagado 100% por quien lo pagó no se toca. |
@@ -112,7 +116,7 @@ El dashboard (`collectForm` en `app.js`) aplica la misma regla antes de
 enviar el `PATCH`: elegir "Sin categoría/subcategoría" sobre un valor ya
 guardado manda `null` explícito; dejar el `<select>` sin tocar omite el
 campo. Cambiar la categoría resetea el `<select>` de subcategoría
-(`onExpenseCategoriaChange`), así que la subcategoría vieja nunca viaja
+(`onFixedCategoriaChange`), así que la subcategoría vieja nunca viaja
 heredada junto a una categoría nueva.
 
 ## Query permitida y rutas vía proxy

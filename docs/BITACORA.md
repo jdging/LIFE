@@ -1,5 +1,17 @@
 # Bitácora del Proyecto
 
+### [2026-12-30] - Gastos: grupos automáticos, "En qué se fue" y deudas anotadas a mano
+**Pedido de Juan:** categoría y subcategoría "son como dos pasos extras" para gráficos que nunca mira y "están mal hechas". Dream team (CTO/CPO/UX/UI + CEO) y plan aprobado ("1a 2a"). Aclaró que los gastos "deuda…" son plata que Pinki le debía por tarjetas que pagó él.
+**Cambios (rama `lab/grupos-resumen`):**
+- La carga de gasto ya no pide categoría ni subcategoría: monto, "¿Qué fue?" (obligatorio) y un grupo detectado, corregible con un selector. No reconocido = "Sin grupo", nunca bloquea.
+- `lab/clasificador.py` calcula el grupo AL LEER (manual > misma descripción corregida antes > palabras fuertes > categoría original > palabras débiles > Sin grupo). No se reescribe ninguna fila; elecciones manuales en la tabla nueva `grupo_manual` (por gasto raíz, auditadas).
+- Se eliminaron Composición, torta, subcategorías y barras mensuales. Las reemplaza "En qué se fue", siempre abierto; suma igual que la tarjeta Total.
+- Grupo "Entre nosotros": pagos entre JD y Pinki. No suma en totales ni tabla; se ve aparte. No altera deuda ni saldados.
+- "Anotar una deuda" (detalle de Deuda neta): usa `deuda_arrastres`, que ya sumaba a la deuda sin ser gasto. Se puede saldar o eliminar de a una (auditado).
+**Rutas nuevas:** `POST /api/expenses/grupo-sugerido`, `POST /api/debts`, `POST /api/debts/:id/saldar`, `DELETE /api/debts/:id`; `grupo` en alta/edición de gasto.
+**Publicación:** backend primero (el front nuevo da de alta sin `categoria`). Después, marcar "Entre nosotros" los gastos 845, 866, 867 y 893 por `PATCH`.
+**Límite:** el diccionario se armó mirando los datos existentes; su acierto real se mide con cargas nuevas. Revisar a los 30 días si el resumen sirvió; si no, se elimina.
+
 ### [2026-12-06] - Supermercado: rediseño UX (Comprar / Revisar / Catálogo) y compra en lote
 **Pedido de Juan:** "tanto en smartphone como en compu es bastante tedioso" usar Supermercado; dream team (CTO/CPO/UX/UI) y plan aprobado ("1a 2a 3a": bloque front + bloque backend, tildar todo y guardar al final, abrir en Comprar si falta algo).
 **Diagnóstico con datos reales (solo lectura):** 73 productos / 11 categorías bien guardados; auditoría con 74 altas (cargadas de a una) y apenas 10 cambios de stock desde noviembre. Tarjetas de ~310 px en celular (página de ~26.000 px).

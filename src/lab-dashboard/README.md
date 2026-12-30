@@ -160,13 +160,10 @@ el brief completo cortara por timeout sin terminarlo.
 - **Selector de período** — `Mes`, `3 meses`, `6 meses`, `Año`, `Todo` y `Rango` funcionan
   todos (no solo Mes/Todo): reutilizan la misma `computePeriod()` con from/to explícitos.
 - **Filtro de persona** (Comunes / JD+Común / JD / Pinki+Común / Pinki) — afecta cards,
-  torta, subtotales, composición y tabla en la vista Gastos.
+  resumen por grupo y tabla en la vista Gastos.
 - **Vista Gastos**: 5 cards (Total, Fijos, Cuotas, Crédito, Deuda) con paneles de detalle
-  desplegables (`toggleDetail`), barra de composición (fijos/variable/cuotas), torta/barras
-  por categoría con drill-down a subcategoría (`toggleGastosCategType`,
-  `resetGastosDrilldown`, `toggleSubcatType`), gráfico de barras de los últimos 6 meses
-  reales (Gastos vs Ingresos, desde `resumen_meses.json`), y tabla de detalle con filtro por
-  categoría y columnas ordenables (click en el header).
+  desplegables (`toggleDetail`), resumen "En qué se fue" por grupo (`renderGrupos`) y tabla
+  de detalle con filtro por grupo y medio de pago, con columnas ordenables.
 - **Vista Ingresos**: cards (total, JD, Pinki, proporción del mes), gráfico de líneas JD vs.
   Pinki (últimos 6 meses reales) y tabla de detalle.
 - **Vistas Inversiones y Presupuesto**: se dejaron tal cual el estado vacío ya maquetado en

@@ -68,6 +68,7 @@ from decimal import ROUND_HALF_UP, Decimal
 from pathlib import Path
 from typing import Optional
 
+import clasificador
 from validaciones import (
     _es_fecha_iso,
     _es_numero,
@@ -336,6 +337,14 @@ CREATE TABLE IF NOT EXISTS deuda_arrastres (
     nota TEXT,
     saldado TEXT,
     created_at TEXT NOT NULL
+);
+
+-- Grupo elegido a mano para un gasto (gasto raíz: vale para todas sus cuotas).
+-- Sin fila = automático, ver clasificador.py. No toca gastos.categoria.
+CREATE TABLE IF NOT EXISTS grupo_manual (
+    gasto_id INTEGER PRIMARY KEY REFERENCES gastos(id),
+    grupo TEXT NOT NULL,
+    actualizado_en TEXT NOT NULL
 );
 
 -- Arranque de mes con pagadores (pedido Juan 2026-12-04): quién pagó cada
@@ -1180,6 +1189,90 @@ def actualizar_gasto(conn: sqlite3.Connection, gasto_id: int, cambios: dict) -> 
     valores = list(cambios.values()) + [gasto_id]
     conn.execute(f"UPDATE gastos SET {columnas} WHERE id = ?", valores)
     conn.commit()
+
+
+def fijar_grupo_gasto(conn: sqlite3.Connection, gasto_id: int, grupo: Optional[str], actor: str) -> None:
+    """Fija (o con None devuelve a automático) el grupo de un gasto. NO hace
+    commit: el llamador lo confirma junto con el resto de la edición."""
+    if grupo is not None and grupo not in clasificador.GRUPOS_MANUALES:
+        raise ValueError(f"grupo inválido: {grupo!r}.")
+    fila = conn.execute("SELECT id, cuota_ref FROM gastos WHERE id = ? AND deleted_at IS NULL", (gasto_id,)).fetchone()
+    if fila is None:
+        raise ValueError(f"No existe ningún gasto con id={gasto_id}.")
+    raiz = fila["cuota_ref"] or fila["id"]
+    previo = conn.execute("SELECT grupo FROM grupo_manual WHERE gasto_id = ?", (raiz,)).fetchone()
+    antes = previo["grupo"] if previo else None
+    if antes == grupo:
+        return
+    if grupo is None:
+        conn.execute("DELETE FROM grupo_manual WHERE gasto_id = ?", (raiz,))
+    else:
+        conn.execute(
+            "INSERT INTO grupo_manual (gasto_id, grupo, actualizado_en) VALUES (?, ?, ?) "
+            "ON CONFLICT (gasto_id) DO UPDATE SET grupo = excluded.grupo, actualizado_en = excluded.actualizado_en",
+            (raiz, grupo, _now()),
+        )
+    _auditar(conn, "grupo_manual", raiz, "grupo", actor, {"grupo": antes}, {"grupo": grupo})
+
+
+def _auditar(conn, tabla, fila_id, accion, actor, antes, despues) -> None:
+    conn.execute(
+        "INSERT INTO auditoria (tabla, fila_id, accion, actor, antes_json, despues_json, creado_en) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?)",
+        (tabla, fila_id, accion, actor,
+         None if antes is None else json.dumps(antes, ensure_ascii=False),
+         None if despues is None else json.dumps(despues, ensure_ascii=False), _now()),
+    )
+
+
+# --- Deudas anotadas a mano (deuda_arrastres) --------------------------------
+# "Pagué la tarjeta y Pinki todavía no me pasó su parte": es deuda, no gasto.
+
+
+def crear_deuda(conn: sqlite3.Connection, deuda: dict, actor: str) -> dict:
+    """Anota una deuda entre JD y Pinki. Suma a la deuda neta, nunca a gastos."""
+    acreedor = {"JD": "Pinki", "Pinki": "JD"}[deuda["deudor"]]
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        cursor = conn.execute(
+            "INSERT INTO deuda_arrastres (fecha, deudor, acreedor, monto, nota, saldado, created_at) "
+            "VALUES (?, ?, ?, ?, ?, NULL, ?)",
+            (deuda["fecha"], deuda["deudor"], acreedor, float(deuda["monto"]), deuda["nota"], _now()),
+        )
+        nueva = dict(conn.execute("SELECT * FROM deuda_arrastres WHERE id = ?", (cursor.lastrowid,)).fetchone())
+        _auditar(conn, "deuda_arrastres", nueva["id"], "crear", actor, None, nueva)
+    except Exception:
+        conn.rollback()
+        raise
+    conn.commit()
+    return nueva
+
+
+def cerrar_deuda(conn: sqlite3.Connection, deuda_id: int, actor: str, *, borrar: bool) -> Optional[dict]:
+    """Salda (`borrar=False`) o elimina una deuda pendiente. El borrado deja la
+    fila completa en `auditoria`. None si no existe; ValueError si ya se saldó."""
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        fila = conn.execute("SELECT * FROM deuda_arrastres WHERE id = ?", (deuda_id,)).fetchone()
+        if fila is None:
+            conn.rollback()
+            return None
+        antes = dict(fila)
+        if antes["saldado"] is not None:
+            raise ValueError("Esa deuda ya está saldada.")
+        if borrar:
+            conn.execute("DELETE FROM deuda_arrastres WHERE id = ?", (deuda_id,))
+            _auditar(conn, "deuda_arrastres", deuda_id, "baja", actor, antes, None)
+            resultado = antes
+        else:
+            resultado = {**antes, "saldado": date.today().isoformat()}
+            conn.execute("UPDATE deuda_arrastres SET saldado = ? WHERE id = ?", (resultado["saldado"], deuda_id))
+            _auditar(conn, "deuda_arrastres", deuda_id, "saldar", actor, antes, resultado)
+    except Exception:
+        conn.rollback()
+        raise
+    conn.commit()
+    return resultado
 
 
 # --- Soft delete de gastos + auditoría --------------------------------------

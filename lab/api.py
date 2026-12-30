@@ -20,12 +20,13 @@ import math
 import re
 import sqlite3
 import sys
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from decimal import ROUND_HALF_UP, Decimal, DecimalException
 from urllib.parse import parse_qs
 from uuid import uuid4
 from wsgiref.simple_server import make_server
 
+import clasificador
 import db
 import recetas
 import validaciones
@@ -73,6 +74,10 @@ ALLOWED_EXPENSE_FIELDS = {
 def _public_expense(row):
     """Keep legacy database values intact while omitting card identity from HTTP."""
     return {key: value for key, value in row.items() if key != "tarjeta_id"}
+
+
+def _public_expenses(conn, rows):
+    return [_public_expense(row) for row in clasificador.anotar(conn, rows)]
 
 
 def _public_telegram_draft(row):
@@ -353,6 +358,10 @@ class _App:
         ("DELETE", re.compile(r"^/api/expenses/(?P<id>\d+)$"), "delete_expense"),
         ("POST", re.compile(r"^/api/expenses/(?P<id>\d+)/saldar$"), "saldar_expense"),
         ("POST", re.compile(r"^/api/expenses/saldar-todas$"), "saldar_todas_expenses"),
+        ("POST", re.compile(r"^/api/expenses/grupo-sugerido$"), "suggest_group"),
+        ("POST", re.compile(r"^/api/debts$"), "create_debt"),
+        ("POST", re.compile(r"^/api/debts/(?P<id>\d+)/saldar$"), "settle_debt"),
+        ("DELETE", re.compile(r"^/api/debts/(?P<id>\d+)$"), "delete_debt"),
         ("GET", re.compile(r"^/api/income$"), "list_income"),
         ("POST", re.compile(r"^/api/income$"), "create_income"),
         ("PATCH", re.compile(r"^/api/income/(?P<id>\d+)$"), "update_income"),
@@ -607,15 +616,21 @@ class _App:
             rows = [row for row in rows if (row.get("fecha") or "")[:7] == month]
         for row in rows:
             _stored_money(row["monto"])
-        return self._json(start_response, 200, {"expenses": [_public_expense(row) for row in rows]})
+        return self._json(start_response, 200, {"expenses": _public_expenses(conn, rows)})
 
     def create_expense(self, ctx, conn, start_response):
         data, err = self._parse_json(ctx, start_response)
         if err is not None:
             return err
+        grupo = data.pop("grupo", None)
+        if grupo is not None and grupo not in clasificador.GRUPOS_MANUALES:
+            return self._error(start_response, 400, "grupo inválido.")
         unknown = self._unknown_fields(data.keys(), ALLOWED_EXPENSE_FIELDS)
         if unknown:
             return self._error(start_response, 400, "campos desconocidos.")
+        # La web ya no pide categoría: se guarda el literal (el grupo se calcula
+        # al leer). Una categoría enviada sigue validándose como siempre.
+        data.setdefault("categoria", clasificador.SIN_CLASIFICAR)
         if "fecha" in data and not _is_iso_date(data["fecha"]):
             return self._error(start_response, 400, "fecha debe ser 'YYYY-MM-DD' válida.")
         if not _valid_optional_strings(data, {
@@ -647,10 +662,18 @@ class _App:
             return self._error(start_response, 409, "no se pudo crear el gasto.")
 
         ids = resultado if isinstance(resultado, list) else [resultado]
+        if grupo is not None:
+            # El gasto ya está guardado: si la base se ocupa justo acá, un error
+            # invitaría a reintentar y duplicarlo. Queda con grupo automático.
+            try:
+                db.fijar_grupo_gasto(conn, ids[0], grupo, SERVER_ACTOR)
+                conn.commit()
+            except sqlite3.OperationalError:
+                conn.rollback()
         creados = [row for row in db.get_gastos(conn) if row["id"] in ids]
         avisos_nuevos = self._avisos_credito_por_alta_o_baja(conn, gasto.get("medio_pago"), creados)
         return self._json(start_response, 201, {
-            "expenses": [_public_expense(row) for row in creados], "avisos_credito_nuevos": avisos_nuevos,
+            "expenses": _public_expenses(conn, creados), "avisos_credito_nuevos": avisos_nuevos,
         })
 
     @staticmethod
@@ -675,10 +698,15 @@ class _App:
         data, err = self._parse_json(ctx, start_response)
         if err is not None:
             return err
+        # `grupo`: string = elección manual, null = volver a automático.
+        cambia_grupo = "grupo" in data
+        grupo = data.pop("grupo", None)
+        if grupo is not None and grupo not in clasificador.GRUPOS_MANUALES:
+            return self._error(start_response, 400, "grupo inválido.")
         unknown = self._unknown_fields(data.keys(), EXPENSE_EDITABLE_FIELDS)
         if unknown:
             return self._error(start_response, 400, "campos desconocidos.")
-        if not data:
+        if not data and not cambia_grupo:
             return self._error(start_response, 400, "se requiere al menos un campo para editar.")
         if "fecha" in data and not _is_iso_date(data["fecha"]):
             return self._error(start_response, 400, "fecha debe ser 'YYYY-MM-DD' válida.")
@@ -700,14 +728,21 @@ class _App:
             return self._error(start_response, 400, "monto fuera de rango o con más de dos decimales.")
 
         try:
-            db.actualizar_gasto(conn, gasto_id, data)
+            # Misma transacción: actualizar_gasto confirma ambos cambios.
+            if cambia_grupo:
+                db.fijar_grupo_gasto(conn, gasto_id, grupo, SERVER_ACTOR)
+            if data:
+                db.actualizar_gasto(conn, gasto_id, data)
+            conn.commit()
         except OverflowError:
+            conn.rollback()
             return self._error(start_response, 400, "monto fuera de rango.")
         except ValueError:
+            conn.rollback()
             return self._error(start_response, 409, "no se pudo editar el gasto.")
 
         actualizado = next(row for row in db.get_gastos(conn) if row["id"] == gasto_id)
-        return self._json(start_response, 200, {"expense": _public_expense(actualizado)})
+        return self._json(start_response, 200, {"expense": _public_expenses(conn, [actualizado])[0]})
 
     def delete_expense(self, ctx, conn, start_response):
         gasto_id = int(ctx.path_params["id"])
@@ -736,6 +771,57 @@ class _App:
         return self._json(start_response, 200, {
             "deleted": True, "id": gasto_id, "avisos_credito_nuevos": avisos_nuevos,
         })
+
+    def suggest_group(self, ctx, conn, start_response):
+        """Grupo que recibiría una descripción nueva. No escribe nada; es POST
+        para que el texto no quede en URLs ni logs."""
+        data, err = self._parse_json(ctx, start_response)
+        if err is not None:
+            return err
+        texto = data.get("descripcion")
+        if set(data) != {"descripcion"} or not isinstance(texto, str) or len(texto) > 500:
+            return self._error(start_response, 400, "se requiere descripcion (texto).")
+        grupo, origen = clasificador.clasificar(texto, aprendidos=clasificador.aprendidos(conn))
+        return self._json(start_response, 200, {"grupo": grupo, "grupo_origen": origen})
+
+    # --- deudas anotadas a mano -------------------------------------------
+
+    def create_debt(self, ctx, conn, start_response):
+        data, err = self._parse_json(ctx, start_response)
+        if err is not None:
+            return err
+        if set(data) != {"fecha", "deudor", "monto", "nota"}:
+            return self._error(start_response, 400, "se requieren fecha, deudor, monto y nota.")
+        # Un día de margen: el servidor corre en UTC. Una deuda futura no se
+        # vería en la deuda del mes hasta esa fecha.
+        if not _is_iso_date(data["fecha"]) or data["fecha"] > (date.today() + timedelta(days=1)).isoformat():
+            return self._error(start_response, 400, "fecha debe ser 'YYYY-MM-DD' válida y no futura.")
+        if data["deudor"] not in ("JD", "Pinki"):
+            return self._error(start_response, 400, "deudor debe ser 'JD' o 'Pinki'.")
+        if not _valid_money(data["monto"]):
+            return self._error(start_response, 400, "monto fuera de rango o con más de dos decimales.")
+        nota = data["nota"]
+        if not isinstance(nota, str) or not nota.strip() or len(nota) > 200:
+            return self._error(start_response, 400, "nota obligatoria, hasta 200 caracteres.")
+        deuda = db.crear_deuda(conn, {**data, "nota": nota.strip()}, SERVER_ACTOR)
+        return self._json(start_response, 201, {"debt": _public_carryover(deuda)})
+
+    def _close_debt(self, ctx, conn, start_response, borrar):
+        deuda_id = int(ctx.path_params["id"])
+        try:
+            deuda = db.cerrar_deuda(conn, deuda_id, SERVER_ACTOR, borrar=borrar)
+        except ValueError as exc:
+            return self._error(start_response, 409, str(exc))
+        if deuda is None:
+            return self._error(start_response, 404, f"no existe deuda id={deuda_id}.")
+        cuerpo = {"deleted": True, "id": deuda_id} if borrar else {"debt": _public_carryover(deuda)}
+        return self._json(start_response, 200, cuerpo)
+
+    def settle_debt(self, ctx, conn, start_response):
+        return self._close_debt(ctx, conn, start_response, borrar=False)
+
+    def delete_debt(self, ctx, conn, start_response):
+        return self._close_debt(ctx, conn, start_response, borrar=True)
 
     def saldar_expense(self, ctx, conn, start_response):
         gasto_id = int(ctx.path_params["id"])
@@ -1343,7 +1429,11 @@ class _App:
         gastos_mes = [row for row in gastos if (row.get("fecha") or "")[:7] == month]
         ingresos_mes = [row for row in ingresos if (row.get("fecha") or "")[:7] == month]
         fijos_vigentes = db.get_fijos_vigentes(conn, fecha=db._ultimo_dia_mes(month))
-        total_gastos = _bounded_sum(_stored_money(row["monto"]) for row in gastos_mes)
+        # Los pagos entre JD y Pinki son deuda saldada, no consumo.
+        total_gastos = _bounded_sum(
+            _stored_money(row["monto"]) for row in clasificador.anotar(conn, gastos_mes)
+            if row["grupo"] != clasificador.ENTRE_NOSOTROS
+        )
         total_ingresos = _bounded_sum(_stored_money(row["monto"]) for row in ingresos_mes)
         total_fijos = _bounded_sum(Decimal(str(db.monto_mensual(f))) for f in fijos_vigentes)
         return {

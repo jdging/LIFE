@@ -214,7 +214,7 @@ assert.equal(api.gastosTotalState(100, null, 5, false).partial, 105);
 assert.match(source, /total === null \? 'no disponible' : fmtARS\(total\)/);
 assert.match(source, /document\.getElementById\('g-total'\)\.textContent = total === null/);
 
-const chartSource = source.slice(source.indexOf('function destroyChart('), source.indexOf('function renderGastosPie('));
+const chartSource = source.slice(source.indexOf('function destroyChart('), source.indexOf('const CHART_PANELS = {'));
 const canvas = { hidden: false, parentElement: { querySelector: () => canvas.error || null }, insertAdjacentElement(_where, el) { this.error = el; } };
 const chartsApi = runInNewContext(`const charts = {}; ${chartSource}\n({ renderChart })`, {
   document: { createElement: () => ({ dataset: {}, setAttribute() {}, hidden: true }) },

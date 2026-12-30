@@ -36,6 +36,7 @@ import json
 import sys
 from pathlib import Path
 
+import clasificador
 import db
 
 BASE_DIR = Path(__file__).parent
@@ -75,7 +76,7 @@ def main() -> None:
     conn = db.get_connection()
 
     gastos = [{key: value for key, value in g.items() if key != "tarjeta_id"}
-              for g in db.get_gastos(conn) if es_gasto_real(g)]
+              for g in clasificador.anotar(conn, db.get_gastos(conn)) if es_gasto_real(g)]
     ingresos = db.get_ingresos(conn)
     gastos_fijos = exportar_gastos_fijos(conn)
     deuda_pendiente = dict(db.calcular_deudas_pendientes(conn))
@@ -92,7 +93,7 @@ def main() -> None:
         deuda = db.calcular_deudas_mes(conn, mes)
         resumen_meses.append({
             "mes": mes,
-            "total_gastos": sum(g["monto"] for g in gastos_mes),
+            "total_gastos": sum(g["monto"] for g in gastos_mes if g["grupo"] != clasificador.ENTRE_NOSOTROS),
             "total_ingresos": sum(i["monto"] for i in ingresos_mes),
             "proporcion_jd": proporcion.get("JD"),
             "proporcion_pinki": proporcion.get("Pinki"),

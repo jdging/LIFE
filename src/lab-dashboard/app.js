@@ -8,21 +8,21 @@ const PERSONA_FILTRO_LABELS = {
   comun: 'Comunes', jd_comun: `${P1}+Común`, jd: P1, pinki_comun: `${P2}+Común`, pinki: P2,
 };
 
-const CATEGORY_ICONS = {
-  Comida: '🛒',
-  Transporte: '🚗',
-  Hogar: '🏠',
-  Salud: '💊',
-  Entretenimiento: '🎬',
-  Personal: '👤',
-  Mascotas: '🐾',
+const ENTRE_NOSOTROS = 'Entre nosotros';
+const SIN_GRUPO = 'Sin grupo';
+// Mismos nombres que clasificador.GRUPOS (backend), que es quien los asigna.
+const GRUPO_ICONS = {
+  'Comer afuera': '🍽️', 'Comida en casa': '🛒', Casa: '🔧', 'Salidas y viajes': '🎟️',
+  Transporte: '🚗', 'Salud y cuidado': '💊', Mascotas: '🐾', Personal: '👤',
 };
+const GRUPOS = Object.keys(GRUPO_ICONS);
+// Con fila propia en "En qué se fue"; el resto se junta en "Otros".
+const GRUPOS_PRINCIPALES = GRUPOS.slice(0, 4);
 const MESES_LARGO = [
   'enero', 'febrero', 'marzo', 'abril', 'mayo', 'junio',
   'julio', 'agosto', 'septiembre', 'octubre', 'noviembre', 'diciembre',
 ];
 const MESES_CORTO = ['ene', 'feb', 'mar', 'abr', 'may', 'jun', 'jul', 'ago', 'sep', 'oct', 'nov', 'dic'];
-const PALETTE = ['#7c9a6b', '#c97d55', '#d1a13f', '#8a6fa0', '#8a8a5c', '#a9926f', '#5f7d52', '#6e6552'];
 const INK = '#332d22';
 const LINE = '#e6dcc4';
 const FONT = { family: 'Work Sans', size: 11 };
@@ -30,7 +30,7 @@ const INVENTARIO_ESTADOS = ['Activo', 'Vendido', 'Donado', 'Desechado'];
 const INVENTARIO_COTIZACION_STORAGE_KEY = 'life_inventario_cotizacion_usd_ars';
 const INVENTARIO_COTIZACION_DEFAULT = 1200;
 
-const iconFor = (categoria) => CATEGORY_ICONS[categoria] || '🔸';
+const grupoIcon = (grupo) => GRUPO_ICONS[grupo] || (grupo === ENTRE_NOSOTROS ? '🤝' : '❔');
 const capitalize = (s) => (s ? s.charAt(0).toUpperCase() + s.slice(1) : s);
 const escapeHtml = (s) =>
   String(s ?? '—').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -42,7 +42,6 @@ const fmtARSCompact = (n) =>
   new Intl.NumberFormat('es-AR', { style: 'currency', currency: 'ARS', notation: 'compact', maximumFractionDigits: 1 }).format(parseFloat(n) || 0);
 const fmtUSD = (n) =>
   'U$D ' + new Intl.NumberFormat('es-AR', { minimumFractionDigits: 0, maximumFractionDigits: 2 }).format(parseFloat(n) || 0);
-const paletteColors = (n) => Array.from({ length: n }, (_, i) => PALETTE[i % PALETTE.length]);
 
 function thisMonth() {
   const d = new Date();
@@ -91,14 +90,6 @@ function pillClassFor(persona) {
 }
 function sum(rows, field) {
   return rows.reduce((acc, r) => acc + (parseFloat(r[field]) || 0), 0);
-}
-function groupBy(rows, field) {
-  return rows.reduce((acc, r) => {
-    const key = r[field] || 'Sin categoría';
-    acc[key] = acc[key] || [];
-    acc[key].push(r);
-    return acc;
-  }, {});
 }
 // Resuelve el resumen mensual a usar para un mes dado: el propio mes si existe
 // en DATA.resumen, o si no, el último mes anterior (o igual) con ingresos reales.
@@ -271,10 +262,6 @@ const DATA = {
 };
 const charts = {};
 let period = null;
-let gastosBarMonths = 6;
-function gastosBarMonthsLabel() {
-  return `${gastosBarMonths} ${gastosBarMonths === 1 ? 'mes' : 'meses'}`;
-}
 let currentView = 'gastos';
 // Destinos con pestaña visible en nav.view-tabs. 'inversiones' y 'presupuesto'
 // siguen en el DOM (código/panel conservado) pero switchView los ignora: no
@@ -285,12 +272,9 @@ let comprasLoaded = false;
 let personaFiltro = 'comun';
 let fijosPersonaFiltro = 'comun';
 let incomePersonaFiltro = 'all';
-let categPieMode = 'doughnut';
-let subcatMode = 'doughnut';
-let activeCat = null;
-let categPieCache = [];
+let grupoAbierto = null;
 let gastosTableRows = [];
-let tableFiltroCat = '';
+let tableFiltroGrupo = '';
 let tableFiltroMedioPago = '';
 let sortState = { key: 'fecha', dir: 'desc' };
 let fijosMode = 'vigentes';
@@ -307,7 +291,7 @@ let reloadPending = false;
 let reloadFailed = false;
 let activeForm = null;
 let categoriesGastoCache = null;
-let activeExpenseCatalog = null;
+let activeFixedCatalog = null;
 let inventarioFiltroEstado = 'Activo';
 // Filas de la tabla de inventario actualmente en el DOM: {id, usd, pctJD}.
 // setInventarioCotizacion() la recorre para recalcular Reventa/Venta JD/Pinki
@@ -834,22 +818,26 @@ function setIncomePersonaFiltro(filtro) {
 
 // ── FILTROS DE DATOS ─────────────────────────────────────────────────────
 
-function filterGastosPeriod(from, to) {
+// Un pago entre JD y Pinki ("te paso lo de la tarjeta") no es consumo: queda
+// fuera de totales, grupos y tabla. La deuda se calcula aparte (getDebtRows).
+function filterGastosPeriod(from, to, entreNosotros = false) {
   return DATA.gastos.filter((r) => {
+    if ((r.grupo === 'Entre nosotros') !== entreNosotros) return false;
     if (from && (r.fecha || '') < from) return false;
     if (to && (r.fecha || '') > to) return false;
     return true;
   });
 }
 
+function creditoDelPeriodo() {
+  return applyPersonaFiltro([false, true].flatMap((entreNosotros) => filterGastosPeriod(period.from, period.to, entreNosotros))
+    .filter((r) => r.medio_pago === 'Crédito'));
+}
+
 function filterCuotasComprometidas(from, to) {
-  return DATA.gastos.filter((r) => {
+  return filterGastosPeriod(from, to).filter((r) => {
     const nro = parseInt(r.cuota_nro, 10) || 1;
-    if (nro <= 1) return false;
-    const fecha = r.fecha || '';
-    if (from && fecha < from) return false;
-    if (to && fecha > to) return false;
-    return true;
+    return nro > 1;
   });
 }
 
@@ -1325,55 +1313,19 @@ function formSelect(name, label, choices, value) {
     </select><span class="field-error" id="error-${name}"></span></label>`;
 }
 
-// Catálogo vía <select> dependiente (GET /api/categories?tipo=Gasto, t_ce790609).
-// Sin catálogo (fetch falló o vino vacío) se cae a los inputs de texto + datalist
-// de siempre, para que el alta de gasto nunca quede bloqueada por ese endpoint.
-function formExpenseCategorySelects(catalog, row = null) {
-  // Sin `row` (alta), ningún `selected` aplica: mismo markup exacto que
-  // antes de admitir precarga, sin el espacio extra que deja un atributo
-  // condicional vacío (`" " + ''`) antes de cerrar la etiqueta.
-  const options = catalog.map((c) => {
-    const selected = c.categoria === row?.categoria ? ' selected' : '';
-    return `<option value="${escapeHtml(c.categoria)}"${selected}>${escapeHtml(c.categoria)}</option>`;
-  }).join('');
-  // Precarga (expense-edit): las subcategorías se calculan acá para la
-  // categoría ya elegida, en vez de delegar en onExpenseCategoriaChange()
-  // (esa función reconstruye la lista PERO siempre resetea el valor a ''
-  // -- correcto cuando el usuario cambia de categoría a mano, pero pisaría
-  // la subcategoría precargada si se llamara también en el render inicial).
-  const entry = row?.categoria ? catalog.find((c) => c.categoria === row.categoria) : null;
-  const subOptions = (entry ? entry.subcategorias : []).map((s) => {
-    const selected = s === row?.subcategoria ? ' selected' : '';
-    return `<option value="${escapeHtml(s)}"${selected}>${escapeHtml(s)}</option>`;
-  }).join('');
-  const categoriaPlaceholderSelected = row?.categoria ? '' : ' selected';
-  const subcategoriaPlaceholderSelected = row?.subcategoria ? '' : ' selected';
-  return `<label class="form-field" for="field-categoria">Categoría
-    <select id="field-categoria" name="categoria" required aria-describedby="error-categoria">
-      <option value="" disabled${categoriaPlaceholderSelected}>Elegí una categoría</option>
-      ${options}
-    </select>
-    <span class="field-error" id="error-categoria"></span></label>
-    <label class="form-field" for="field-subcategoria">Subcategoría
-    <select id="field-subcategoria" name="subcategoria" aria-describedby="error-subcategoria">
-      <option value=""${subcategoriaPlaceholderSelected}>Sin subcategoría</option>
-      ${subOptions}
-    </select>
-    <span class="field-error" id="error-subcategoria"></span></label>`;
+// Categoría y subcategoría sólo existen en el form de FIJO. El gasto lleva un
+// grupo que detecta el backend por la descripción (ver updateGrupoSugerido).
+function formExpenseGrupo(row = null) {
+  const manual = row?.grupo_origen === 'manual' ? row.grupo : '';
+  const automatico = !row ? 'Se detecta con la descripción'
+    : manual ? 'Volver a automático' : `${grupoIcon(row.grupo)} ${row.grupo || SIN_GRUPO} · automático`;
+  const opciones = row ? [...GRUPOS, ENTRE_NOSOTROS] : GRUPOS;
+  return formSelect('grupo', 'Grupo (podés dejarlo así)', [{ value: '', label: automatico },
+    ...opciones.map((g) => ({ value: g, label: `${grupoIcon(g)} ${g}${g === ENTRE_NOSOTROS ? ' (no es un gasto)' : ''}` }))], manual);
 }
 
-function formExpenseCategoryText(row = null) {
-  const categories = [...new Set(DATA.gastos.map((item) => item.categoria).filter(Boolean))].sort();
-  const subcategories = [...new Set(DATA.gastos.map((item) => item.subcategoria).filter(Boolean))].sort();
-  return `${formField('categoria', 'Categoría', row?.categoria || '', 'text', 'required list="expense-categories"')}
-    <datalist id="expense-categories">${categories.map((v) => `<option value="${escapeHtml(v)}"></option>`).join('')}</datalist>
-    ${formField('subcategoria', 'Subcategoría', row?.subcategoria || '', 'text', 'list="expense-subcategories"')}
-    <datalist id="expense-subcategories">${subcategories.map((v) => `<option value="${escapeHtml(v)}"></option>`).join('')}</datalist>`;
-}
-
-// Catálogo vía <select> dependiente para el formulario de FIJO (brief
-// t_38a7253f hallazgo A): mismo catálogo de /api/categories?tipo=Gasto que
-// el formulario de gasto, pero con dos diferencias a propósito:
+// Catálogo del form de FIJO (brief t_38a7253f hallazgo A), desde
+// /api/categories?tipo=Gasto:
 //   - categoría/subcategoría quedan OPCIONALES (sin `required`), porque
 //     `validar_gasto_fijo` las trata como opcionales -- un fijo legacy sin
 //     categoría asignada sigue siendo válido.
@@ -1431,11 +1383,11 @@ function formFixedCategoryText(row = null) {
 // Repuebla #field-subcategoria con las subcategorías de la categoría elegida,
 // solo esas (nunca las de otra categoría). Sin selección, o sin subcategorías
 // para esa categoría, queda únicamente la opción "Sin subcategoría".
-function onExpenseCategoriaChange() {
+function onFixedCategoriaChange() {
   const categoriaSelect = document.getElementById('field-categoria');
   const subcategoriaSelect = document.getElementById('field-subcategoria');
-  if (!categoriaSelect || !subcategoriaSelect || !activeExpenseCatalog) return;
-  const entry = activeExpenseCatalog.find((c) => c.categoria === categoriaSelect.value);
+  if (!categoriaSelect || !subcategoriaSelect || !activeFixedCatalog) return;
+  const entry = activeFixedCatalog.find((c) => c.categoria === categoriaSelect.value);
   const subcategorias = entry ? entry.subcategorias : [];
   subcategoriaSelect.innerHTML = '<option value="">Sin subcategoría</option>' +
     subcategorias.map((s) => `<option value="${escapeHtml(s)}">${escapeHtml(s)}</option>`).join('');
@@ -1488,19 +1440,28 @@ function formMarkup(kind, row, categoriesCatalog) {
       ${formSelect('estado', 'Estado', INVENTARIO_ESTADOS, row?.estado || 'Activo')}
       ${formField('notas', 'Notas', row?.notas || '')}`;
   }
+  if (kind === 'debt-saldar' || kind === 'debt-delete') {
+    return `<p>${escapeHtml(row.deudor)} le debe a ${escapeHtml(row.acreedor)} ${fmtARSExact(row.monto)} · ${escapeHtml(row.nota)} · ${escapeHtml(row.fecha)}.</p>
+      <p>${kind === 'debt-saldar' ? 'Se marca como pagada y deja de sumar en la deuda.' : 'Se elimina como si no se hubiera anotado. Usalo sólo si fue un error.'}</p>`;
+  }
+  if (kind === 'debt') return `<p class="form-help">Para plata que uno puso por el otro, como la parte de una tarjeta. Suma a la deuda, no a los gastos.</p>
+    ${formSelect('deudor', '¿Quién debe?', [
+      { value: P2, label: `${P2} le debe a ${P1}` }, { value: P1, label: `${P1} le debe a ${P2}` }], P2)}
+    ${formField('monto', 'Monto (ARS)', '', 'text', 'required inputmode="decimal"')}
+    ${formField('nota', '¿De qué es?', '', 'text', 'required maxlength="200" placeholder="Ej.: tarjetas de diciembre"')}
+    ${formField('fecha', 'Fecha', todayLocalISO(), 'date', `required max="${todayLocalISO()}"`)}`;
   if (kind === 'expense' || kind === 'expense-edit') {
     const isEdit = kind === 'expense-edit';
-    const categoryFields = categoriesCatalog ? formExpenseCategorySelects(categoriesCatalog, row) : formExpenseCategoryText(row);
     const tipoProporcion = row?.tipo_proporcion || 'dinamico';
     const proporcionJd = tipoProporcion === 'custom' && row?.proporcion_jd != null ? row.proporcion_jd : '50';
     const proporcionPinki = tipoProporcion === 'custom' && row?.proporcion_pinki != null ? row.proporcion_pinki : '50';
     return `${isEdit ? `<p class="form-help">Esta edición aplica solo a esta fila (cuota ${escapeHtml(cuotaLabel(row))} de ${escapeHtml(String(row.cuotas_total))}); las demás cuotas de este gasto no cambian. La cantidad de cuotas no se puede editar desde aquí.</p>` : ''}
-      ${formSelect('moneda_ingreso', 'Moneda', ['ARS', 'USD'], 'ARS')}
       ${formField('monto', 'Monto total (ARS)', row?.monto ?? '', 'text', 'required inputmode="decimal" min="0.01" max="1000000000000" step="0.01" oninput="updateExpenseMonedaHint()"')}
+      ${formSelect('moneda_ingreso', 'Moneda', ['ARS', 'USD'], 'ARS')}
       <p class="form-help" id="expense-moneda-hint" aria-live="polite"></p>
+      ${formField('descripcion_original', '¿Qué fue?', row?.descripcion_original || '', 'text', !row || row.descripcion_original ? 'required' : '')}
+      ${formExpenseGrupo(row)}
       ${formField('fecha', 'Fecha', row?.fecha || todayLocalISO(), 'date', 'required')}
-      ${categoryFields}
-      ${formField('descripcion_original', 'Descripción', row?.descripcion_original || '')}
       ${formSelect('medio_pago', 'Medio de pago', ['Efectivo', 'Transferencia', 'Débito', 'Crédito'], row?.medio_pago || 'Efectivo')}
       ${formSelect('pagado_por', 'Pagó', ['Común', 'JD', 'Pinki'], row?.pagado_por || 'Común')}
       ${formSelect('tipo_proporcion', 'Reparto', [
@@ -1547,6 +1508,7 @@ async function openForm(kind, id = null) {
   if (!liveMode || writePending || reloadPending || reloadFailed) return;
   if (kind.startsWith('inventory') && !inventoryAvailable) return;
   const source = kind.startsWith('expense') ? DATA.gastos
+    : kind.startsWith('debt') ? DATA.arrastres
     : kind.startsWith('income') ? DATA.ingresos
     : kind.startsWith('inventory') ? DATA.inventario
     : DATA.fijos;
@@ -1567,12 +1529,13 @@ async function openForm(kind, id = null) {
   const titles = {
     expense: 'Agregar gasto', 'expense-edit': 'Editar gasto', 'expense-delete': 'Dar de baja una cuota', 'expense-saldar': 'Saldar gasto',
     'expense-saldar-todas': 'Saldar todas las deudas',
+    debt: 'Anotar una deuda', 'debt-saldar': 'Marcar deuda como pagada', 'debt-delete': 'Eliminar deuda',
     income: 'Agregar ingreso', 'income-edit': 'Editar ingreso', 'income-delete': 'Dar de baja ingreso',
     inventory: 'Agregar bien', 'inventory-edit': 'Editar bien', 'inventory-delete': 'Dar de baja bien',
     fixed: 'Agregar fijo', 'fixed-edit': 'Crear versión de fijo', 'fixed-delete': 'Dar de baja fijo',
   };
   document.getElementById('form-title').textContent = titles[kind];
-  document.getElementById('form-intro').textContent = kind.includes('delete') || kind === 'expense-saldar' || kind === 'expense-saldar-todas'
+  document.getElementById('form-intro').textContent = kind.includes('delete') || kind.includes('saldar')
     ? 'Revisá qué cambio se aplicará.' : 'Completá los datos y revisá el resumen antes de guardar.';
   document.getElementById('form-errors').textContent = '';
   document.getElementById('form-confirm').hidden = true;
@@ -1582,8 +1545,8 @@ async function openForm(kind, id = null) {
   document.getElementById('form-submit').hidden = false;
   document.getElementById('form-submit').disabled = false;
   let catalog = null;
-  let catalogWarning = '';
-  if (kind === 'expense' || kind === 'expense-edit' || kind === 'fixed' || kind === 'fixed-edit') {
+  grupoSugerido = '';
+  if (kind === 'fixed' || kind === 'fixed-edit') {
     // Mostrar el modal YA, en estado de carga: así Escape/Cancelar operan sobre el
     // listener del modal mientras el catálogo todavía no resolvió, en vez de dejar
     // el foco afuera en el disparador durante el fetch.
@@ -1597,32 +1560,28 @@ async function openForm(kind, id = null) {
       catalog = await loadCategoriasGasto();
     } catch {
       catalog = null;
-      catalogWarning = '<p class="form-warning">No se pudo cargar el catálogo de categorías. Completá categoría y subcategoría como texto libre.</p>';
     }
     // El modal pudo cerrarse, o reabrirse (mismo u otro tipo), mientras esperaba el
     // fetch: esta apertura ya no es la vigente. Comparar identidad, no `kind`,
-    // porque dos aperturas de 'expense' en carrera comparten el mismo kind.
+    // porque dos aperturas de 'fixed' en carrera comparten el mismo kind.
     if (activeForm !== form) return;
-    activeExpenseCatalog = catalog;
+    activeFixedCatalog = catalog;
     // Fail-closed para fijos (brief t_38a7253f F1b-fix2, hallazgo 1 del revisor):
-    // a diferencia de gasto, sin catálogo válido no hay texto libre de
-    // respaldo -- se bloquea el formulario entero (ni nombre ni monto quedan
-    // editables) hasta reintentar con éxito. Gasto conserva el fallback a
-    // texto libre: ya tenía categoría obligatoria y no fue objeto de este hallazgo.
-    if (!catalog && kind.startsWith('fixed')) {
+    // sin catálogo válido no hay texto libre de respaldo -- se bloquea el
+    // formulario entero (ni nombre ni monto quedan editables) hasta reintentar.
+    if (!catalog) {
       form.catalogBlocked = true;
       renderFixedCatalogBlocked();
       return;
     }
   }
-  document.getElementById('form-fields').innerHTML = catalogWarning + formMarkup(kind, row, catalog);
+  document.getElementById('form-fields').innerHTML = formMarkup(kind, row, catalog);
   document.getElementById('form-fields').hidden = false;
   document.getElementById('form-submit').textContent = 'Revisar';
   document.getElementById('form-submit').disabled = false;
   document.getElementById('form-modal').hidden = false;
   document.getElementById('form-modal').querySelector('input, select, button').focus();
   syncCustomProportion();
-  if (kind === 'expense' && catalog) onExpenseCategoriaChange();
 }
 
 function closeForm() {
@@ -1672,7 +1631,7 @@ async function retryFixedCatalog() {
     catalog = null;
   }
   if (activeForm !== form) return;
-  activeExpenseCatalog = catalog;
+  activeFixedCatalog = catalog;
   if (!catalog) {
     renderFixedCatalogBlocked();
     return;
@@ -1852,7 +1811,7 @@ function collectForm(kind, row, values) {
     'cotizacion_usd_compra', 'precio_usd_compra', 'precio_venta_estimado_usd']) {
     if (typeof values[moneyField] === 'string') values[moneyField] = normalizeDecimalInput(values[moneyField]);
   }
-  if (kind === 'expense-saldar' || kind === 'expense-saldar-todas') return { payload: null, errors };
+  if (kind === 'expense-saldar' || kind === 'expense-saldar-todas' || kind === 'debt-saldar' || kind === 'debt-delete') return { payload: null, errors };
   // Inventario tiene su propia forma (campos y fecha opcional distintos de
   // gastos/ingresos/fijos): se resuelve aparte en vez de forzarla en la
   // lógica genérica de dateKey/moneyKey de abajo, pensada para esos tres.
@@ -1930,16 +1889,23 @@ function collectForm(kind, row, values) {
       values.dolar_oficial_venta = String(venta);
     }
   }
+  if (kind === 'debt') {
+    if (!values.nota?.trim()) errors.nota = 'Poné de qué es, así después se entiende.';
+    if (!errors.fecha && values.fecha > todayLocalISO()) errors.fecha = 'La fecha no puede ser futura.';
+    return { payload: { fecha: values.fecha, deudor: values.deudor, monto: Number(values.monto), nota: (values.nota || '').trim() }, errors };
+  }
   if (kind === 'expense' || kind === 'expense-edit') {
     const isEdit = kind === 'expense-edit';
-    if (!values.categoria?.trim()) errors.categoria = 'Ingresá una categoría.';
+    if (!values.descripcion_original?.trim() && (!isEdit || row?.descripcion_original)) errors.descripcion_original = 'Poné qué fue: con eso se agrupa solo.';
     const descripcionBase = values.descripcion_original.trim();
     const descripcionFinal = values.monto_usd_original
       ? `${descripcionBase}${descripcionBase ? ' ' : ''}[USD ${values.monto_usd_original} @ $${values.dolar_oficial_venta} oficial]`
       : descripcionBase;
-    const payload = { fecha: values.fecha, monto: Number(values.monto), categoria: values.categoria.trim(),
-      subcategoria: values.subcategoria.trim(), descripcion_original: descripcionFinal,
+    const payload = { fecha: values.fecha, monto: Number(values.monto), descripcion_original: descripcionFinal,
       medio_pago: values.medio_pago, pagado_por: values.pagado_por, tipo_proporcion: values.tipo_proporcion };
+    // Sólo viaja una elección manual nueva; null = volver a automático.
+    const grupoManual = row?.grupo_origen === 'manual' ? row.grupo : '';
+    if ((values.grupo || '') !== grupoManual) payload.grupo = values.grupo || null;
     if (!isEdit) {
       const cuotas = Number(values.cuotas_total);
       if (!/^\d+$/.test(values.cuotas_total) || !Number.isInteger(cuotas) || cuotas < 1 || cuotas > 120 ||
@@ -2013,7 +1979,7 @@ function collectForm(kind, row, values) {
   }
   // Regla de dominio (válida tanto en alta como en edición, espejo del
   // backend): no puede quedar subcategoría sin categoría. El <select>
-  // dependiente (onExpenseCategoriaChange) ya lo evita en el uso normal --
+  // dependiente (onFixedCategoriaChange) ya lo evita en el uso normal --
   // esto es la segunda capa de defensa en el propio formulario.
   if (nuevaSubcategoria && !nuevaCategoria) {
     errors.subcategoria = 'No podés elegir una subcategoría sin categoría.';
@@ -2037,7 +2003,15 @@ function collectForm(kind, row, values) {
   return { payload, errors };
 }
 
+// Último grupo que el backend detectó para la descripción que se está cargando.
+let grupoSugerido = '';
+
 function describeForm(kind, row, payload) {
+  if (kind === 'debt') return `${payload.deudor} le debe a ${payload.deudor === P1 ? P2 : P1} ${fmtARSExact(payload.monto)}: ${payload.nota} (${payload.fecha}). Suma a la deuda pendiente; no cuenta como gasto.`;
+  if (kind === 'debt-saldar') return `Marcar como pagada la deuda de ${row.deudor} por ${fmtARSExact(row.monto)} (${row.nota}).`;
+  if (kind === 'debt-delete') return `Eliminar la deuda de ${row.deudor} por ${fmtARSExact(row.monto)} (${row.nota}).`;
+  const recalcula = row && row.grupo_origen !== 'manual' && payload?.descripcion_original !== (row.descripcion_original || '');
+  const grupoTexto = payload?.grupo || (recalcula ? 'se recalcula al guardar' : null) || (payload?.grupo === null ? 'automático' : row?.grupo || grupoSugerido || 'automático');
   if (kind === 'expense-saldar') return `Saldar el gasto #${canonicalId(row.id)}, ${fmtARSExact(row.monto)} pagado por ${row.pagado_por}. Deja de computar en la deuda neta.`;
   if (kind === 'expense-saldar-todas') {
     const rows = getDebtRows();
@@ -2048,8 +2022,8 @@ function describeForm(kind, row, payload) {
   }
   if (kind === 'expense-delete') return `Baja solo de la cuota ${cuotaLabel(row)} del gasto #${row.id}, ${fmtARSExact(row.monto)}. Otras cuotas no se borran.`;
   if (kind === 'fixed-delete') return `Baja de ${row.nombre} desde ${payload.fecha_baja}. Se crea una versión inactiva; el historial permanece.`;
-  if (kind === 'expense') return `Gasto ${payload.categoria}${payload.subcategoria ? ` / ${payload.subcategoria}` : ''}: ${fmtARSExact(payload.monto)}, ${payload.fecha}, ${payload.cuotas_total} cuota(s). ${payload.descripcion_original || 'Sin descripción'}. Medio: ${payload.medio_pago}. Pagó ${payload.pagado_por}; reparto ${payload.tipo_proporcion}${payload.tipo_proporcion === 'custom' ? ` (${payload.proporcion_jd}% JD / ${payload.proporcion_pinki}% Pinki)` : ''}.`;
-  if (kind === 'expense-edit') return `Editar gasto #${canonicalId(row.id)} (cuota ${cuotaLabel(row)} de ${row.cuotas_total}): ${payload.categoria}${payload.subcategoria ? ` / ${payload.subcategoria}` : ''}, ${fmtARSExact(payload.monto)}, ${payload.fecha}. ${payload.descripcion_original || 'Sin descripción'}. Medio: ${payload.medio_pago}. Pagó ${payload.pagado_por}; reparto ${payload.tipo_proporcion}${payload.tipo_proporcion === 'custom' ? ` (${payload.proporcion_jd}% JD / ${payload.proporcion_pinki}% Pinki)` : ''}. Las demás cuotas de este gasto no cambian.`;
+  if (kind === 'expense') return `${payload.descripcion_original}: ${fmtARSExact(payload.monto)}, ${payload.fecha}, ${payload.cuotas_total} cuota(s). Grupo: ${grupoTexto}. Medio: ${payload.medio_pago}. Pagó ${payload.pagado_por}; reparto ${payload.tipo_proporcion}${payload.tipo_proporcion === 'custom' ? ` (${payload.proporcion_jd}% JD / ${payload.proporcion_pinki}% Pinki)` : ''}.`;
+  if (kind === 'expense-edit') return `Editar gasto #${canonicalId(row.id)} (cuota ${cuotaLabel(row)} de ${row.cuotas_total}): ${payload.descripcion_original}, ${fmtARSExact(payload.monto)}, ${payload.fecha}. Grupo: ${grupoTexto}. Medio: ${payload.medio_pago}. Pagó ${payload.pagado_por}; reparto ${payload.tipo_proporcion}${payload.tipo_proporcion === 'custom' ? ` (${payload.proporcion_jd}% JD / ${payload.proporcion_pinki}% Pinki)` : ''}. Las demás cuotas de este gasto no cambian.`;
   if (kind === 'income-delete') return `Baja del ingreso de ${row.persona} del ${row.fecha}, ${fmtARSExact(row.monto)}.${row.categoria === 'Salario' ? ' Es un ingreso de Salario: puede cambiar la proporción del mes y las deudas.' : ''}`;
   if (kind.startsWith('income')) return `${kind === 'income-edit' ? 'Editar' : 'Agregar'} ingreso ${payload.categoria} de ${payload.persona}: ${fmtARSExact(payload.monto)} el ${payload.fecha}. ${payload.descripcion_original || 'Sin descripción'}.${row?.categoria === 'Salario' || payload.categoria === 'Salario' ? ' Este cambio salarial puede modificar las proporciones de los meses afectados y sus deudas.' : ''}`;
   if (kind === 'inventory-delete') return `Baja del bien "${row.nombre}"${row.categoria ? ` (${row.categoria})` : ''}, valor estimado ${fmtARSExact(row.valor_estimado)}, estado ${row.estado || 'Activo'}.`;
@@ -2073,6 +2047,9 @@ function routeForForm(kind, row) {
   if (kind === 'expense-delete') return ['DELETE', `/api/expenses/${encodeURIComponent(canonicalId(row.id))}`];
   if (kind === 'expense-saldar') return ['POST', `/api/expenses/${encodeURIComponent(canonicalId(row.id))}/saldar`];
   if (kind === 'expense-saldar-todas') return ['POST', '/api/expenses/saldar-todas'];
+  if (kind === 'debt') return ['POST', '/api/debts'];
+  if (kind === 'debt-saldar') return ['POST', `/api/debts/${encodeURIComponent(canonicalId(row.id))}/saldar`];
+  if (kind === 'debt-delete') return ['DELETE', `/api/debts/${encodeURIComponent(canonicalId(row.id))}`];
   if (kind === 'income') return ['POST', '/api/income'];
   if (kind === 'income-edit') return ['PATCH', `/api/income/${encodeURIComponent(canonicalId(row.id))}`];
   if (kind === 'income-delete') return ['DELETE', `/api/income/${encodeURIComponent(canonicalId(row.id))}`];
@@ -2085,7 +2062,9 @@ function routeForForm(kind, row) {
 
 function verifiedWriteEnvelope(kind, row, result) {
   try {
-    if (kind === 'expense-delete' || kind === 'income-delete' || kind === 'inventory-delete') {
+    if (kind === 'debt') return !!canonicalId(result?.debt?.id);
+    if (kind === 'debt-saldar') return canonicalId(result?.debt?.id) === canonicalId(row.id) && result.debt.saldado != null;
+    if (kind === 'expense-delete' || kind === 'income-delete' || kind === 'inventory-delete' || kind === 'debt-delete') {
       return result?.deleted === true && canonicalId(result.id) === canonicalId(row.id);
     }
     if (kind === 'expense') return Array.isArray(result?.expenses) && result.expenses.length > 0 &&
@@ -2136,10 +2115,11 @@ async function writeForm(kind, row, payload) {
 
 async function saveAndReload(kind, row, payload) {
   const writeResult = await writeForm(kind, row, payload);
+  const grupo = kind === 'expense' ? writeResult.result?.expenses?.[0]?.grupo : undefined;
   reloadPending = true;
   try {
     await loadLive();
-    return { saved: true, reloaded: true, identityVerified: writeResult.identityVerified };
+    return { saved: true, reloaded: true, identityVerified: writeResult.identityVerified, grupo };
   } catch (error) {
     if (error.status === 401) { authState = 'unavailable'; liveMode = false; }
     reloadFailed = true;
@@ -2223,7 +2203,7 @@ async function handleFormSubmit(event) {
     writePending = false;
     closeForm();
     showWriteNotice(result.reloaded
-      ? 'Guardado confirmado. Panel actualizado.'
+      ? `Guardado confirmado. Panel actualizado.${result.grupo === SIN_GRUPO ? ' Quedó sin grupo: podés elegirlo en «En qué se fue».' : result.grupo ? ` Grupo: ${result.grupo}.` : ''}`
       : 'Guardado confirmado, pero no se pudo verificar la identidad en el panel. Revisá los datos; reintentá solo la lectura.', !result.reloaded);
   } catch (error) {
     if (error.status === 401) { authState = 'unavailable'; liveMode = false; }
@@ -2252,7 +2232,7 @@ document.getElementById('form-back').addEventListener('click', () => {
 document.getElementById('form-fields').addEventListener('change', syncCustomProportion);
 document.getElementById('form-fields').addEventListener('input', syncCustomProportion);
 document.getElementById('form-fields').addEventListener('change', (event) => {
-  if (event.target?.id === 'field-categoria') onExpenseCategoriaChange();
+  if (event.target?.id === 'field-categoria') onFixedCategoriaChange();
   if (event.target?.id === 'field-moneda_ingreso') updateExpenseMonedaHint();
 });
 document.getElementById('form-modal').addEventListener('keydown', (event) => {
@@ -2266,10 +2246,39 @@ document.getElementById('form-modal').addEventListener('keydown', (event) => {
   else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first.focus(); }
 });
 
+// Pregunta el grupo mientras se escribe la descripción de un gasto NUEVO. Es
+// sólo una ayuda visual: si falla o llega tarde, el backend lo calcula al guardar.
+let grupoTimer = null;
+function updateGrupoSugerido(texto) {
+  clearTimeout(grupoTimer);
+  const form = activeForm;
+  if (form?.kind !== 'expense') return;
+  grupoTimer = setTimeout(async () => {
+    let grupo = '';
+    if (texto.trim()) {
+      try {
+        const response = await fetch('/api/expenses/grupo-sugerido', { method: 'POST', credentials: 'same-origin',
+          headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ descripcion: texto.trim().slice(0, 500) }) });
+        if (response.ok) grupo = (await response.json()).grupo || '';
+      } catch { /* sin sugerencia */ }
+    }
+    const input = document.getElementById('field-descripcion_original');
+    const option = document.getElementById('field-grupo')?.options[0];
+    if (activeForm !== form || !option || input.value !== texto) return;
+    grupoSugerido = grupo;
+    option.textContent = !grupo ? 'Se detecta con la descripción'
+      : grupo === SIN_GRUPO ? '❔ No lo reconozco: elegí uno o dejalo así' : `${grupoIcon(grupo)} ${grupo} · detectado`;
+  }, 300);
+}
+document.getElementById('form-fields').addEventListener('input', (event) => {
+  if (event.target?.id !== 'field-descripcion_original') return;
+  grupoSugerido = '';
+  updateGrupoSugerido(event.target.value);
+});
+
 // ── VISTA GASTOS ─────────────────────────────────────────────────────────
 
 function renderGastosView() {
-  updateGastosBarRange();
   const rows = filterGastosPeriod(period.from, period.to);
   const filteredRows = applyPersonaFiltro(rows);
   const varRows = filteredRows.filter((r) => (parseInt(r.cuota_nro, 10) || 1) === 1);
@@ -2297,7 +2306,8 @@ function renderGastosView() {
   document.getElementById('g-cuotas-count').textContent =
     `${cuotasRows.length} cuota${cuotasRows.length !== 1 ? 's' : ''} activa${cuotasRows.length !== 1 ? 's' : ''} · ver detalle`;
 
-  const creditoRows = filteredRows.filter((r) => r.medio_pago === 'Crédito');
+  // La tarjeta cobra también lo que no es consumo propio: acá sí entra "Entre nosotros".
+  const creditoRows = creditoDelPeriodo();
   const creditoFijos = creditFixedItems();
   const creditoTotal = creditoRows.reduce((total, row) => total + (expenseAmount(row) ?? 0), 0)
     + creditoFijos.reduce((total, item) => total + fixedAmount(item.row, item.month, personaFiltro), 0);
@@ -2306,12 +2316,9 @@ function renderGastosView() {
     `${creditoRows.length + creditoFijos.length} ítem${creditoRows.length + creditoFijos.length !== 1 ? 's' : ''} · ver detalle`;
 
   renderDeudaCard();
-  renderComposicion(varTotal, fixTotal, cuotasTotal);
-  if (!document.getElementById('gastos-pie-body').hidden) renderGastosPie(rows);
-  if (!document.getElementById('gastos-bar-body').hidden) renderGastosBar();
-  if (activeCat) renderSubcatChart(activeCat);
+  renderGrupos(filteredRows, fixTotal);
 
-  setupTablaCategSelect(rows);
+  setupTablaGrupoSelect(rows);
   setupTablaMedioPagoSelect(rows);
   // monto_propio conserva el monto ORIGINAL del gasto (antes de applyPersonaMonto
   // recortarlo a la porción de la persona filtrada): la columna de reparto de la
@@ -2387,40 +2394,102 @@ function renderDeudaCard() {
   sub.textContent = `${d.deudor} le debe a ${d.acreedor} · ver detalle`;
 }
 
-function renderComposicion(varTotal, fixTotal, cuotasTotal) {
-  if (DATA.loadErrors.fijos) {
-    ['comp-seg-fijos', 'comp-seg-var', 'comp-seg-cuotas'].forEach((id) => { document.getElementById(id).style.width = '0%'; });
-    document.getElementById('comp-total').textContent = 'Total no disponible';
-    document.getElementById('comp-legend').textContent = 'Composición no disponible: falta el archivo de fijos.';
+// ── EN QUÉ SE FUE ────────────────────────────────────────────────────────
+
+// Filas del resumen. Fijos primero, después los grupos de mayor a menor, y al
+// final Otros y Sin grupo. La suma es exactamente la tarjeta "Total gastos".
+function resumenGrupos(rows, fixTotal) {
+  const porGrupo = {};
+  rows.forEach((row) => {
+    const grupo = GRUPOS.includes(row.grupo) ? row.grupo : SIN_GRUPO;
+    (porGrupo[grupo] ||= []).push({ row, monto: expenseAmount(row) ?? 0 });
+  });
+  const fila = (nombre, items) => ({ nombre, items: items.sort((a, b) => b.monto - a.monto),
+    monto: items.reduce((total, item) => total + item.monto, 0) });
+  const principales = GRUPOS_PRINCIPALES.map((g) => fila(g, porGrupo[g] || []))
+    .filter((f) => f.items.length || f.nombre === 'Comer afuera')
+    .sort((a, b) => b.monto - a.monto);
+  const otros = fila('Otros', GRUPOS.filter((g) => !GRUPOS_PRINCIPALES.includes(g)).flatMap((g) => porGrupo[g] || []));
+  const sinGrupo = fila(SIN_GRUPO, porGrupo[SIN_GRUPO] || []);
+  return [
+    ...(fixTotal === null ? [] : [{ nombre: 'Fijos', items: [], monto: fixTotal }]),
+    ...principales, ...[otros, sinGrupo].filter((f) => f.items.length),
+  ];
+}
+
+function renderGrupos(rows, fixTotal) {
+  const lista = document.getElementById('grupos-lista');
+  const encabezado = document.getElementById('grupos-total');
+  if (DATA.loadErrors.gastos) {
+    encabezado.textContent = '';
+    lista.innerHTML = '<div class="section-error" role="alert">No se pudieron cargar los gastos.</div>';
     return;
   }
-  const actualTotal = varTotal + fixTotal + cuotasTotal;
-  const total = actualTotal || 1;
-  const segs = [
-    { name: 'Fijos', val: fixTotal, elId: 'comp-seg-fijos', color: 'var(--terracotta)' },
-    { name: 'Variable', val: varTotal, elId: 'comp-seg-var', color: 'var(--mustard)' },
-    { name: 'Cuotas', val: cuotasTotal, elId: 'comp-seg-cuotas', color: 'var(--plum)' },
-  ].map((s) => {
-    const pct = s.val / total * 100;
-    return { ...s, pct, pctLabel: s.val > 0 && pct < 1 ? 'menos de 1%' : `${pct.toFixed(0)}%` };
-  });
-  const visibleWidths = segs.map((s) => s.val > 0 ? Math.max(s.pct, 1) : 0);
-  const largestIndex = segs.findIndex((s) => s.pct === Math.max(...segs.map((item) => item.pct)));
-  if (actualTotal > 0) visibleWidths[largestIndex] -= visibleWidths.reduce((sum, width) => sum + width, 0) - 100;
+  const filas = resumenGrupos(rows, DATA.loadErrors.fijos ? null : fixTotal);
+  const total = sum(filas, 'monto');
+  encabezado.textContent = `${fmtARS(total)} · ${PERSONA_FILTRO_LABELS[personaFiltro]}${DATA.loadErrors.fijos ? ' · sin fijos (no cargaron)' : ''}`;
+  lista.innerHTML = filas.map((f, index) => {
+    const pct = total ? f.monto / total * 100 : 0;
+    const abierto = grupoAbierto === f.nombre;
+    const icono = f.nombre === 'Fijos' ? '🏠' : f.nombre === 'Otros' ? '📦' : grupoIcon(f.nombre);
+    return `<div class="grupo${f.nombre === 'Fijos' ? ' grupo-fijos' : ''}">
+      <button type="button" class="grupo-fila" data-grupo="${escapeHtml(f.nombre)}" aria-expanded="${abierto}" aria-controls="grupo-detalle-${index}">
+        <span class="grupo-nombre"><span aria-hidden="true">${icono}</span> ${escapeHtml(f.nombre)}</span>
+        <span class="grupo-monto">${fmtARS(Math.round(f.monto))}</span>
+        <span class="grupo-pct">${f.monto > 0 && pct < 1 ? '<1' : Math.round(pct)}%</span>
+        <span class="grupo-barra" aria-hidden="true"><span style="width:${Math.min(100, pct).toFixed(1)}%"></span></span>
+      </button>
+      <div class="grupo-detalle" id="grupo-detalle-${index}" ${abierto ? '' : 'hidden'}>${abierto ? grupoDetalle(f) : ''}</div>
+    </div>`;
+  }).join('') + entreNosotrosMarkup();
+  lista.querySelectorAll('.grupo-fila').forEach((button) => button.addEventListener('click', () => {
+    const nombre = button.dataset.grupo;
+    grupoAbierto = grupoAbierto === nombre ? null : nombre;
+    renderGrupos(rows, fixTotal);
+    [...lista.querySelectorAll('.grupo-fila')].find((b) => b.dataset.grupo === nombre)?.focus();
+  }));
+  lista.querySelectorAll('[data-ver-grupo]').forEach((button) => button.addEventListener('click', () => verGrupoEnTabla(button.dataset.verGrupo)));
+}
 
-  segs.forEach((s, index) => {
-    const el = document.getElementById(s.elId);
-    el.style.width = visibleWidths[index] + '%';
-  });
-  document.getElementById('comp-total').textContent = `Total ${fmtARS(actualTotal)}`;
+function grupoItem(row, monto, accion = '') {
+  return `<li><span>${escapeHtml(row.descripcion_original || 'Sin descripción')} <small>${escapeHtml((row.fecha || '').slice(8, 10))}/${escapeHtml((row.fecha || '').slice(5, 7))}</small></span><span>${fmtARS(Math.round(monto))}</span>${accion}</li>`;
+}
 
-  document.getElementById('comp-legend').innerHTML = segs.map((s) => `
-    <div class="composicion-leg-item" role="listitem">
-      <span class="composicion-leg-dot" style="background:${s.color}" aria-hidden="true"></span>
-      <span>${s.name}</span>
-      <span class="composicion-leg-val">${fmtARS(s.val)}</span>
-      <span class="composicion-leg-pct">(${s.pctLabel})</span>
-    </div>`).join('');
+function editarGrupoButton(row, texto) {
+  const canWrite = liveMode && !writePending && !reloadPending && !reloadFailed;
+  return `<button type="button" class="fijos-secondary table-action" data-write-action data-id="${escapeHtml(canonicalId(row.id))}" onclick="openForm('expense-edit', this.dataset.id)" aria-label="${texto}: ${escapeHtml(row.descripcion_original)}" ${canWrite ? '' : 'disabled'}>${texto}</button>`;
+}
+
+function grupoDetalle(f) {
+  if (f.nombre === 'Fijos') return '<button type="button" class="fijos-link" onclick="switchView(\'fijos\')">Ver pestaña Fijos →</button>';
+  if (!f.items.length) return '<p class="form-help">Nada en este período.</p>';
+  if (f.nombre === 'Otros') {
+    const nombres = GRUPOS.filter((g) => f.items.some((item) => item.row.grupo === g));
+    return `<ul class="grupo-items">${nombres.map((g) => `<li><button type="button" class="fijos-link" data-ver-grupo="${g}">${grupoIcon(g)} ${g} →</button>
+      <span>${fmtARS(Math.round(f.items.filter((item) => item.row.grupo === g).reduce((total, item) => total + item.monto, 0)))}</span></li>`).join('')}</ul>`;
+  }
+  const sinGrupo = f.nombre === SIN_GRUPO;
+  const visibles = f.items.slice(0, sinGrupo ? 10 : 5);
+  return `${sinGrupo ? '<p class="form-help">No se reconoció qué son. Si elegís el grupo, la próxima igual se ubica sola.</p>' : ''}
+    <ul class="grupo-items">${visibles.map(({ row, monto }) => grupoItem(row, monto, sinGrupo ? editarGrupoButton(row, 'Elegir') : '')).join('')}</ul>
+    <button type="button" class="fijos-link" data-ver-grupo="${escapeHtml(f.nombre)}">Ver ${f.items.length === 1 ? 'el gasto' : `los ${f.items.length}`} en la tabla →</button>`;
+}
+
+function entreNosotrosMarkup() {
+  const pagos = filterGastosPeriod(period.from, period.to, true);
+  if (!pagos.length) return '';
+  return `<details class="grupo-aparte"><summary>🤝 Pagos entre ustedes: ${fmtARS(Math.round(sum(pagos, 'monto')))} · no suman como gasto</summary>
+    <ul class="grupo-items">${pagos.map((row) => grupoItem(row, Number(row.monto), editarGrupoButton(row, 'Editar'))).join('')}</ul></details>`;
+}
+
+function verGrupoEnTabla(grupo) {
+  tableFiltroGrupo = grupo;
+  document.getElementById('filtro-grupo-tabla').value = grupo;
+  renderGastosTable();
+  const titulo = document.querySelector('#tabla-panel h2');
+  titulo.tabIndex = -1;
+  titulo.focus({ preventScroll: true });
+  titulo.scrollIntoView({ block: 'start' });
 }
 
 function destroyChart(key) {
@@ -2456,113 +2525,7 @@ function renderChart(key, canvas, config) {
   }
 }
 
-function renderGastosPie(rows) {
-  categPieCache = rows;
-  const selected = applyPersonaFiltro(rows);
-  const filtered = applyPersonaMonto(selected);
-  const grouped = groupBy(filtered, 'categoria');
-  const keys = Object.keys(grouped).sort((a, b) => sum(grouped[b], 'monto') - sum(grouped[a], 'monto'));
-  const data = keys.map((k) => sum(grouped[k], 'monto'));
-
-  renderPieSubtotals(selected);
-
-  destroyChart('gastos-pie');
-  const canvas = document.getElementById('chart-gastos-pie');
-  renderChartData(canvas, 'Gastos por categoría',
-    `Período: ${period.from} a ${period.to}. Persona: ${PERSONA_FILTRO_LABELS[personaFiltro]}.`,
-    ['Categoría', 'Monto'], keys.map((key, i) => [key, fmtARS(data[i])]));
-  if (!data.length) {
-    document.getElementById('categ-chip-row').innerHTML = '';
-    if (typeof Chart === 'undefined') showChartError('gastos-pie', canvas, 'Gráfico no disponible: Chart.js no cargó. Totales y tablas siguen disponibles.');
-    return;
-  }
-
-  const toggleBtn = document.getElementById('categ-pie-toggle');
-  toggleBtn.textContent = categPieMode === 'doughnut' ? 'barras' : 'torta';
-  toggleBtn.setAttribute('aria-label', `Cambiar tipo de gráfico por categoría a ${toggleBtn.textContent}`);
-
-  if (categPieMode === 'bar') {
-    const labels = keys.map((k, i) => `${k}  ${fmtARSCompact(data[i])}`);
-    renderChart('gastos-pie', canvas, {
-      type: 'bar',
-      data: { labels, datasets: [{ data, backgroundColor: paletteColors(data.length), borderRadius: 4 }] },
-      options: {
-        indexAxis: 'y',
-        onClick: (evt, els) => { if (els.length) drillDownToSubcat(keys[els[0].index]); },
-        plugins: { legend: { display: false }, tooltip: { callbacks: { label: (ctx) => ' ' + fmtARS(ctx.raw) } } },
-        scales: {
-          x: { ticks: { color: INK, font: FONT }, grid: { color: LINE } },
-          y: { ticks: { color: INK, font: FONT }, grid: { display: false } },
-        },
-      },
-    });
-  } else {
-    const total = data.reduce((a, b) => a + b, 0) || 1;
-    const labels = keys.map((k, i) => `${iconFor(k)} ${k}  ${((data[i] / total) * 100).toFixed(0)}%`);
-    renderChart('gastos-pie', canvas, {
-      type: 'doughnut',
-      data: { labels, datasets: [{ data, backgroundColor: paletteColors(data.length), borderColor: '#fffdf7', borderWidth: 2 }] },
-      options: {
-        cutout: '58%',
-        onClick: (evt, els) => { if (els.length) drillDownToSubcat(keys[els[0].index]); },
-        plugins: {
-          legend: { position: 'bottom', labels: { color: INK, font: FONT, boxWidth: 12, padding: 10 } },
-          tooltip: { callbacks: { label: (ctx) => ' ' + fmtARS(ctx.raw) } },
-        },
-      },
-    });
-  }
-
-  document.getElementById('categ-chip-row').innerHTML = keys
-    .map((k) => `<button type="button" class="categ-chip" data-cat="${escapeHtml(k)}">${iconFor(k)} ${escapeHtml(k)}</button>`)
-    .join('');
-  document.querySelectorAll('#categ-chip-row .categ-chip').forEach((chip) => {
-    chip.addEventListener('click', () => drillDownToSubcat(chip.dataset.cat));
-  });
-}
-
-function renderPieSubtotals(filtered) {
-  const subtotalsEl = document.getElementById('gastos-pie-subtotals');
-  if (personaFiltro === 'comun' && filtered.length) {
-    let t1 = 0, t2 = 0;
-    filtered.forEach((r) => {
-      const monto = parseFloat(r.monto) || 0;
-      const { pct1, pct2 } = getRowPct(r);
-      t1 += monto * pct1 / 100;
-      t2 += monto * pct2 / 100;
-    });
-    subtotalsEl.hidden = false;
-    subtotalsEl.innerHTML = `
-      <div class="pie-sub-row"><span>Corresponde a ${P1}</span><span>${fmtARS(t1)}</span></div>
-      <div class="pie-sub-row"><span>Corresponde a ${P2}</span><span>${fmtARS(t2)}</span></div>`;
-  } else if ((personaFiltro === 'jd_comun' || personaFiltro === 'pinki_comun') && filtered.length) {
-    const isJD = personaFiltro === 'jd_comun';
-    let comun = 0, propio = 0;
-    filtered.forEach((r) => {
-      const monto = parseFloat(r.monto) || 0;
-      const { pct1, pct2 } = getRowPct(r);
-      const pct = isJD ? pct1 : pct2;
-      const other = isJD ? pct2 : pct1;
-      if (pct === 100) propio += monto;
-      else if (pct > 0 && other > 0) comun += monto * pct / 100;
-    });
-    subtotalsEl.hidden = false;
-    subtotalsEl.innerHTML = `
-      <div class="pie-sub-row"><span>Común</span><span>${fmtARS(comun)}</span></div>
-      <div class="pie-sub-row"><span>Propio</span><span>${fmtARS(propio)}</span></div>`;
-  } else {
-    subtotalsEl.hidden = true;
-  }
-}
-
-function toggleGastosCategType() {
-  categPieMode = categPieMode === 'doughnut' ? 'bar' : 'doughnut';
-  renderGastosPie(categPieCache);
-}
-
 const CHART_PANELS = {
-  gastosPie: ['gastos-pie-body', 'gastos-pie-show', () => renderGastosPie(filterGastosPeriod(period.from, period.to)), 'gastos-pie', 'gastos por categoría'],
-  gastosBar: ['gastos-bar-body', 'gastos-bar-show', renderGastosBar, 'gastos-bar', 'gastos e ingresos mensuales'],
   incLines: ['inc-lines-body', 'inc-lines-show', renderIncomeLines, 'inc-lines', 'evolución de ingresos'],
 };
 
@@ -2581,110 +2544,6 @@ function toggleChartPanel(name) {
   else destroyChart(chartKey);
 }
 
-function handleGastosBarMonthsChange(input) {
-  const raw = String(input.value);
-  const months = Number(raw);
-  const status = document.getElementById('gastos-bar-months-status');
-  if (!/^\d+$/.test(raw) || !Number.isInteger(months) || months < 1 || months > 24) {
-    input.value = String(gastosBarMonths);
-    status.textContent = 'Cantidad inválida. Elegí un número entero entre 1 y 24.';
-    return;
-  }
-  gastosBarMonths = months;
-  if (document.getElementById('gastos-bar-body').hidden) updateGastosBarRange();
-  else renderGastosBar();
-}
-
-// Las barras usan meses consecutivos hasta el mes final del período. Mes y Rango
-// pueden señalar meses futuros explícitamente; el mes actual termina hoy.
-function gastosBarMonthCutoff(month, rangeTo) {
-  const lastDay = fijosLastDay(month);
-  const periodCutoff = rangeTo && rangeTo < lastDay ? rangeTo : lastDay;
-  const today = todayLocalISO();
-  return month === today.slice(0, 7) && periodCutoff > today ? today : periodCutoff;
-}
-
-function renderGastosBar() {
-  destroyChart('gastos-bar');
-  const { months, context, to: rangeTo } = updateGastosBarRange();
-  if (DATA.loadErrors.gastos || DATA.loadErrors.ingresos || DATA.loadErrors.fijos || DATA.loadErrors.resumen) {
-    const canvas = document.getElementById('chart-gastos-bar');
-    renderChartData(canvas, 'Gastos e ingresos mensuales',
-      context,
-      ['Mes', 'Gastos', 'Ingresos'], [], 'No se puede calcular la serie: faltan datos históricos.');
-    showChartError('gastos-bar', canvas, 'Gráfico no disponible: faltan datos históricos.');
-    return;
-  }
-  const monthlyRows = months.map((month) => {
-    const from = month + '-01';
-    const to = gastosBarMonthCutoff(month, month === months.at(-1) ? rangeTo : null);
-    const gastos = applyPersonaFiltro(filterGastosPeriod(from, to));
-    const variable = gastos.reduce((total, row) => total + (expenseAmount(row) ?? 0), 0);
-    const fixed = fijosVigentes(DATA.fijos, to)
-      .reduce((total, row) => total + (fixedAmount(row, month, personaFiltro) ?? 0), 0);
-    const incomeRows = filterIngresosPeriod(from, to);
-    const selectedIncome = personaFiltro.startsWith('jd') ? incomeRows.filter((row) => row.persona === P1)
-      : personaFiltro.startsWith('pinki') ? incomeRows.filter((row) => row.persona === P2) : incomeRows;
-    return { mes: month, total_gastos: variable + fixed,
-      total_ingresos: sum(selectedIncome, 'monto') };
-  });
-  renderChartData(document.getElementById('chart-gastos-bar'), 'Gastos e ingresos mensuales',
-    context,
-    ['Mes', 'Gastos', 'Ingresos'], monthlyRows.map((row) => [row.mes, fmtARS(row.total_gastos), fmtARS(row.total_ingresos)]));
-  renderChart('gastos-bar', document.getElementById('chart-gastos-bar'), {
-    type: 'bar',
-    data: {
-      labels: monthlyRows.map((r) => shortMonth(r.mes)),
-      datasets: [
-        { label: 'Gastos', data: monthlyRows.map((r) => r.total_gastos), backgroundColor: '#c97d55', borderRadius: 6, maxBarThickness: 26 },
-        { label: 'Ingresos', data: monthlyRows.map((r) => r.total_ingresos), backgroundColor: '#7c9a6b', borderRadius: 6, maxBarThickness: 26 },
-      ],
-    },
-    options: {
-      scales: {
-        x: { ticks: { color: INK, font: FONT }, grid: { display: false } },
-        y: { ticks: { color: INK, font: FONT, callback: (v) => fmtARSCompact(v) }, grid: { color: LINE } },
-      },
-      plugins: { legend: { position: 'bottom', labels: { color: INK, font: FONT, boxWidth: 12 } } },
-    },
-  });
-}
-
-function updateGastosBarRange() {
-  const end = period?.to;
-  const validPeriod = typeof period?.from === 'string' && typeof end === 'string' &&
-    /^\d{4}-\d{2}-\d{2}$/.test(period.from) && /^\d{4}-\d{2}-\d{2}$/.test(end) &&
-    period.from <= end && Number(end.slice(5, 7)) >= 1 && Number(end.slice(5, 7)) <= 12;
-  const anchor = validPeriod ? end.slice(0, 7) : null;
-  const months = [];
-  if (anchor) {
-    const [year, month] = anchor.split('-').map(Number);
-    for (let offset = gastosBarMonths - 1; offset >= 0; offset--) {
-      const index = year * 12 + month - 1 - offset;
-      const targetYear = Math.floor(index / 12);
-      if (targetYear < 1) continue;
-      months.push(`${String(targetYear).padStart(4, '0')}-${String(index % 12 + 1).padStart(2, '0')}`);
-    }
-  }
-  const shown = months.length;
-  const shownCount = `${shown} ${shown === 1 ? 'mes' : 'meses'}`;
-  const shownLabel = `${shown} ${shown === 1 ? 'mes mostrado' : 'meses mostrados'}`;
-  const requestedLabel = gastosBarMonthsLabel();
-  const title = shown === gastosBarMonths
-    ? (shown === 1 ? 'Último mes' : `Últimos ${requestedLabel}`)
-    : (gastosBarMonths === 1 ? `1 mes solicitado (${shownLabel})` : `Últimos ${requestedLabel} (${shownLabel})`);
-  const from = shown ? months[0] + '-01' : null;
-  const to = shown ? gastosBarMonthCutoff(months.at(-1), end) : null;
-  const range = shown ? `Rango mostrado: ${from} a ${to}.` : 'No hay meses para mostrar en el período seleccionado.';
-  const countDescription = `Se ${gastosBarMonths === 1 ? 'solicitó' : 'solicitaron'} ${requestedLabel} y se ${shown === 1 ? 'muestra' : 'muestran'} ${shownCount}. ${range}`;
-  const context = `Período seleccionado: ${period?.from || 'sin inicio'} a ${period?.to || 'sin fin'}. Persona: ${PERSONA_FILTRO_LABELS[personaFiltro]}. ${countDescription}`;
-  document.getElementById('gastos-bar-title').textContent = title;
-  document.getElementById('gastos-bar-range').textContent = range;
-  const status = document.getElementById('gastos-bar-months-status');
-  if (status.textContent !== countDescription) status.textContent = countDescription;
-  return { months, context, from, to };
-}
-
 // La tabla usa los mismos valores ya calculados para Chart.js. Se conserva el
 // estado abierto del details cuando cambia el filtro o el período.
 function renderChartData(canvas, title, context, headings, rows, emptyMessage = 'Sin datos para este filtro y período.') {
@@ -2699,85 +2558,16 @@ function renderChartData(canvas, title, context, headings, rows, emptyMessage = 
     : `<p>${escapeHtml(emptyMessage)}</p>`}`;
 }
 
-function drillDownToSubcat(cat) {
-  activeCat = cat;
-  document.getElementById('drilldown-cat-name').textContent = cat;
-  const box = document.getElementById('gastos-drilldown-box');
-  box.hidden = false;
-  box.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
-  renderSubcatChart(cat);
-}
-
-function renderSubcatChart(cat) {
-  destroyChart('gastos-subcat');
-  const rows = applyPersonaMonto(applyPersonaFiltro(filterGastosPeriod(period.from, period.to).filter((r) => r.categoria === cat)));
-  const grouped = groupBy(rows, 'subcategoria');
-  const keys = Object.keys(grouped).filter(Boolean);
-  const displayKeys = keys.length ? keys : [cat];
-  const data = displayKeys.map((k) => sum(keys.length ? (grouped[k] || []) : rows, 'monto'));
-  const total = data.reduce((a, b) => a + b, 0) || 1;
-
-  const btn = document.getElementById('subcat-toggle');
-  btn.textContent = subcatMode === 'doughnut' ? 'barras' : 'torta';
-  btn.setAttribute('aria-label', `Cambiar tipo de gráfico por subcategoría a ${btn.textContent}`);
-
-  const canvas = document.getElementById('chart-gastos-subcat');
-  renderChartData(canvas, `Gastos por subcategoría de ${cat}`,
-    `Período: ${period.from} a ${period.to}. Persona: ${PERSONA_FILTRO_LABELS[personaFiltro]}.`,
-    ['Subcategoría', 'Monto'], rows.length ? displayKeys.map((key, i) => [key, fmtARS(data[i])]) : []);
-  if (subcatMode === 'bar') {
-    const labels = displayKeys.map((k, i) => `${k}  ${fmtARSCompact(data[i])}`);
-    renderChart('gastos-subcat', canvas, {
-      type: 'bar',
-      data: { labels, datasets: [{ data, backgroundColor: paletteColors(data.length), borderRadius: 4 }] },
-      options: {
-        indexAxis: 'y',
-        plugins: { legend: { display: false }, tooltip: { callbacks: { label: (ctx) => ' ' + fmtARS(ctx.raw) } } },
-        scales: {
-          x: { ticks: { color: INK, font: FONT }, grid: { color: LINE } },
-          y: { ticks: { color: INK, font: FONT }, grid: { display: false } },
-        },
-      },
-    });
-  } else {
-    const labels = displayKeys.map((k, i) => `${k}  ${((data[i] / total) * 100).toFixed(0)}%`);
-    renderChart('gastos-subcat', canvas, {
-      type: 'doughnut',
-      data: { labels, datasets: [{ data, backgroundColor: paletteColors(data.length), borderColor: '#fffdf7', borderWidth: 2 }] },
-      options: {
-        cutout: '58%',
-        plugins: {
-          legend: { position: 'bottom', labels: { color: INK, font: FONT, boxWidth: 12, padding: 10 } },
-          tooltip: { callbacks: { label: (ctx) => ' ' + fmtARS(ctx.raw) } },
-        },
-      },
-    });
-  }
-}
-
-function toggleSubcatType() {
-  subcatMode = subcatMode === 'doughnut' ? 'bar' : 'doughnut';
-  if (activeCat) renderSubcatChart(activeCat);
-}
-
-function resetGastosDrilldown() {
-  activeCat = null;
-  destroyChart('gastos-subcat');
-  const box = document.getElementById('gastos-drilldown-box');
-  if (box) box.hidden = true;
-}
-
 // ── TABLA DE DETALLE (GASTOS) ────────────────────────────────────────────
 
-function setupTablaCategSelect(periodRows) {
-  const select = document.getElementById('filtro-cat-tabla');
-  const cats = [...new Set(periodRows.map((r) => r.categoria).filter(Boolean))].sort();
-  const prev = tableFiltroCat;
-  select.innerHTML = '<option value="">Todas</option>' +
-    cats.map((c) => `<option value="${escapeHtml(c)}">${escapeHtml(c)}</option>`).join('');
-  select.value = cats.includes(prev) ? prev : '';
-  tableFiltroCat = select.value;
-  select.onchange = () => { tableFiltroCat = select.value; renderGastosTable(); };
+function setupTablaGrupoSelect(periodRows) {
+  const select = document.getElementById('filtro-grupo-tabla');
+  const presentes = new Set(periodRows.map((r) => r.grupo || SIN_GRUPO));
+  const grupos = [...GRUPOS, SIN_GRUPO].filter((g) => presentes.has(g));
+  select.innerHTML = '<option value="">Todos</option>' + grupos.map((g) => `<option value="${g}">${g}</option>`).join('');
+  if (!grupos.includes(tableFiltroGrupo)) tableFiltroGrupo = '';
+  select.value = tableFiltroGrupo;
+  select.onchange = () => { tableFiltroGrupo = select.value; renderGastosTable(); };
 }
 
 // Mejora Juan 2026-11-05 (#4 lista de mejoras, "gastos del fondo"): mismo
@@ -2797,7 +2587,7 @@ function setupTablaMedioPagoSelect(periodRows) {
 
 function renderGastosTable() {
   const data = gastosTableRows
-    .filter((r) => !tableFiltroCat || r.categoria === tableFiltroCat)
+    .filter((r) => !tableFiltroGrupo || (r.grupo || SIN_GRUPO) === tableFiltroGrupo)
     .filter((r) => !tableFiltroMedioPago || r.medio_pago === tableFiltroMedioPago);
   const key = TABLE_KEY_MAP[sortState.key] || sortState.key;
   const sorted = [...data].sort((a, b) => {
@@ -2823,7 +2613,7 @@ function renderGastosTable() {
     return `
     <tr>
       <td data-label="Fecha" class="td-muted">${escapeHtml(g.fecha || '—')}</td>
-      <td data-label="Categoría"><span class="pill">${iconFor(g.categoria)} ${escapeHtml(g.categoria)}</span></td>
+      <td data-label="Grupo"><span class="pill">${grupoIcon(g.grupo)} ${escapeHtml(g.grupo || SIN_GRUPO)}</span></td>
       <td data-label="Descripción">${escapeHtml(g.descripcion_original)}</td>
       <td data-label="Monto" class="td-amount td-accent">${fmtARS(montoPropio)}</td>
       <td data-label="Importe filtrado" class="td-amount">${amountWithReference(expenseAmount({ ...g, monto: montoPropio }), montoPropio)}</td>
@@ -3398,7 +3188,7 @@ function renderCreditoDetail() {
   const today = todayLocalISO();
   let rows, fixedItems, nav = '', aviso = '', hero, fixedMonth;
   if (!cycles.length) {
-    rows = applyPersonaFiltro(filterGastosPeriod(period.from, period.to).filter((r) => r.medio_pago === 'Crédito'));
+    rows = creditoDelPeriodo();
     fixedItems = creditFixedItems();
     fixedMonth = null;
     const total = rows.reduce((value, row) => value + expenseAmount(row), 0);
@@ -3446,7 +3236,7 @@ function renderCreditoDetail() {
     ${rows.length ? `<ul class="credito-cargos">
       ${rows.sort((a, b) => String(a.fecha || '').localeCompare(String(b.fecha || ''))).map((r) => `<li>
         <span class="credito-cargo-fecha">${escapeHtml(r.fecha ? creditFechaCargo(r.fecha) : 'Sin fecha')}</span>
-        <span class="credito-cargo-desc">${escapeHtml(r.descripcion_original)}<small>${escapeHtml(r.categoria)}</small></span>
+        <span class="credito-cargo-desc">${escapeHtml(r.descripcion_original)}<small>${escapeHtml(r.grupo || SIN_GRUPO)}</small></span>
         <span class="credito-cargo-monto td-amount td-accent">${expenseAmountLabel(r)}</span>
       </li>`).join('')}</ul>` : '<div class="empty-state">Sin cargos con fecha en este resumen.</div>'}
     ${DATA.loadErrors.fijos ? '<p role="alert">Fijos no disponibles.</p>' : ''}
@@ -3468,6 +3258,8 @@ function renderCreditoDetail() {
 // DATA.deudaPendiente son un agregado, sin eso).
 function renderDeudaDetail() {
   const inner = document.getElementById('deuda-detail-inner');
+  const canWrite = liveMode && !writePending && !reloadPending && !reloadFailed;
+  const anotar = `<button type="button" class="btn-print" data-write-action onclick="openForm('debt')" ${canWrite ? '' : 'disabled'}>Anotar una deuda</button>`;
   if (DATA.loadErrors.gastos) {
     inner.innerHTML = '<div class="section-error" role="alert">No se pudo cargar data/gastos.json — no se puede mostrar el detalle de la deuda.</div>';
     return;
@@ -3475,7 +3267,7 @@ function renderDeudaDetail() {
   const rows = getDebtRows().sort((a, b) => (a.fecha || '').localeCompare(b.fecha || ''));
   const arrastres = DATA.arrastres || [];
   if (!rows.length && !arrastres.length) {
-    inner.innerHTML = '<div class="empty-state">Sin deuda pendiente — todo saldado.</div>';
+    inner.innerHTML = `<div class="fijos-actions">${anotar}</div><div class="empty-state">Sin deuda pendiente — todo saldado.</div>`;
     return;
   }
   let debeP1 = 0, debeP2 = 0;
@@ -3493,9 +3285,9 @@ function renderDeudaDetail() {
   const saldoText = Math.abs(net) < 1
     ? 'sin saldo neto'
     : net > 0 ? `${P2} debe ${fmtARS(net)} a ${P1}` : `${P1} debe ${fmtARS(Math.abs(net))} a ${P2}`;
-  const canWrite = !(!liveMode || writePending || reloadPending || reloadFailed);
   inner.innerHTML = `
     <div class="fijos-actions">
+      ${anotar}
       <button type="button" class="fijos-secondary" data-write-action onclick="openForm('expense-saldar-todas')" ${canWrite ? '' : 'disabled'}>Saldar todas las deudas</button>
     </div>
     <p class="td-muted" style="font-size:11px;margin:4px 0 10px">${rows.length + arrastres.length} ítem${rows.length + arrastres.length === 1 ? '' : 's'} sin saldar · neto ${saldoText}.
@@ -3524,15 +3316,15 @@ function renderDeudaDetail() {
         </tr>`).join('')}
         ${arrastres.map((a) => `<tr class="debt-carryover">
           <td class="td-muted">${escapeHtml(a.fecha)}</td>
-          <td>⏩ Deuda arrastrada (${escapeHtml(a.deudor)} → ${escapeHtml(a.acreedor)})
-            <br><span class="td-muted" style="font-size:11px">${escapeHtml(a.nota || 'resto de una compensación parcial')}</span>
+          <td>🤝 ${escapeHtml(a.deudor)} le debe a ${escapeHtml(a.acreedor)}
+            <br><span class="td-muted" style="font-size:11px">${escapeHtml(a.nota || 'Resto de una compensación parcial')}</span>
           </td>
           <td class="td-amount">${fmtARS(a.monto)}</td>
           <td class="td-muted" style="text-align:right">—</td>
           <td class="td-muted" style="text-align:right">—</td>
           <td class="td-amount">${a.deudor === P1 ? fmtARS(a.monto) : fmtARS(0)}</td>
           <td class="td-amount">${a.deudor === P2 ? fmtARS(a.monto) : fmtARS(0)}</td>
-          <td class="td-muted" style="text-align:center;font-size:11px">con "Saldar todas"</td>
+          <td style="text-align:center">${[['saldar', 'Saldar'], ['delete', 'Eliminar']].map(([accion, texto]) => `<button type="button" class="fijos-secondary table-action" data-write-action data-id="${escapeHtml(canonicalId(a.id))}" onclick="openForm('debt-${accion}', this.dataset.id)" aria-label="${texto} deuda: ${escapeHtml(a.nota)}" ${canWrite ? '' : 'disabled'}>${texto}</button>`).join('')}</td>
         </tr>`).join('')}
       </tbody>
       <tfoot><tr>

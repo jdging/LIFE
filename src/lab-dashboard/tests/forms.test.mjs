@@ -83,7 +83,7 @@ function sum(rows, field) { return rows.reduce((acc, r) => acc + (parseFloat(r[f
 // falso "quedó en snapshot" en vez de ver la causa.
 const api = runInNewContext(`${prelude}
 ${slice('const MESES_LARGO = ', 'const MESES_CORTO = ')}
-${slice('const INVENTARIO_ESTADOS = ', 'const iconFor = ')}
+${slice('const INVENTARIO_ESTADOS = ', 'const grupoIcon = ')}
 ${slice('const capitalize = ', 'const fmtARS = ')}
 ${slice('function todayLocalISO(', 'function shortMonth(')}
 ${slice('async function fetchJSON(', 'async function loadSnapshot(')}
@@ -97,7 +97,7 @@ ${slice('function fixedAllocation(', 'function computeFixedForPersona(')}
 ${slice('function fijosRepartoLabel(', 'function setFijosMode(')}
 ${slice('function validFixedPercent(', 'function showWriteNotice(')}
 ${slice('function showWriteNotice(', 'async function handleFormSubmit(')}
-${slice('function renderDeudaCard(', 'function renderComposicion(')}
+${slice('function renderDeudaCard(', '// ── EN QUÉ SE FUE')}
 ({ DATA, loadAll, loadLive, canonicalId, compareIds, collectForm, describeForm, routeForForm, writeForm,
    saveAndReload, handleRetryReload, fijosVersionVigente, fijosHistorial, fijosTramos, fijosEvolutionData, adaptSummary,
    adaptCurrentDebt, getRowPct, fixedAllocation, getMonthProportion, renderDeudaCard,
@@ -286,7 +286,34 @@ assert.equal(Object.keys(collectedCustomExpenseEdit.errors).length, 0);
 assert.equal(collectedCustomExpenseEdit.payload.proporcion_jd, 20);
 assert.equal(collectedCustomExpenseEdit.payload.proporcion_pinki, 80);
 assert.ok(api.collectForm('expense-edit', expense, { ...expenseEditValues, monto: '1.001' }).errors.monto);
-assert.ok(api.collectForm('expense-edit', expense, { ...expenseEditValues, categoria: '' }).errors.categoria);
+assert.ok(api.collectForm('expense-edit', expense, { ...expenseEditValues, descripcion_original: ' ' }).errors.descripcion_original);
+// El gasto ya no manda categoría (el original queda intacto en la base) y el
+// grupo viaja sólo si cambió la elección manual; null = volver a automático.
+for (const { payload } of [collectedExpense, collectedExpenseEdit]) {
+  for (const campo of ['categoria', 'subcategoria', 'grupo']) assert.equal(campo in payload, false, campo);
+}
+const manualRow = { ...expense, grupo: 'Casa', grupo_origen: 'manual' };
+const grupoDe = (row, grupo) => api.collectForm('expense-edit', row, { ...expenseEditValues, grupo }).payload.grupo;
+assert.equal(grupoDe(expense, 'Casa'), 'Casa');
+assert.equal(grupoDe(manualRow, 'Casa'), undefined);
+assert.equal(grupoDe(manualRow, ''), null);
+assert.equal(Object.keys(api.collectForm('expense-edit', { ...expense, descripcion_original: '' },
+  { ...expenseEditValues, descripcion_original: '' }).errors).length, 0, 'Un gasto viejo sin descripción se puede editar');
+assert.match(api.describeForm('expense-edit', { ...expense, grupo: 'Sin grupo', grupo_origen: 'ninguno' },
+  collectedExpenseEdit.payload), /Grupo: se recalcula al guardar/);
+
+// Deudas anotadas a mano.
+const debtValues = { deudor: 'Pinki', monto: '270178,38', nota: ' Tarjetas ', fecha: '2020-01-02' };
+const collectedDebt = api.collectForm('debt', null, { ...debtValues });
+assert.equal(JSON.stringify(collectedDebt), JSON.stringify({ payload:
+  { fecha: '2020-01-02', deudor: 'Pinki', monto: 270178.38, nota: 'Tarjetas' }, errors: {} }));
+for (const [campo, valor] of [['monto', '0'], ['nota', ' '], ['fecha', '2999-01-01']]) {
+  assert.ok(api.collectForm('debt', null, { ...debtValues, [campo]: valor }).errors[campo], campo);
+}
+assert.match(api.describeForm('debt', null, collectedDebt.payload), /Pinki le debe a JD.*270.*no cuenta como gasto/);
+assert.deepEqual(Array.from(api.routeForForm('debt', null)), ['POST', '/api/debts']);
+assert.deepEqual(Array.from(api.routeForForm('debt-saldar', { id: 4 })), ['POST', '/api/debts/4/saldar']);
+assert.deepEqual(Array.from(api.routeForForm('debt-delete', { id: 4 })), ['DELETE', '/api/debts/4']);
 
 assert.deepEqual(Array.from(api.routeForForm('expense-edit', { id: expense.id })), ['PATCH', `/api/expenses/${expense.id}`]);
 assert.equal(api.routeForForm('expense-edit', { id: maxId })[1], `/api/expenses/${encodeURIComponent(maxId)}`);
@@ -365,6 +392,8 @@ assert.match(fixedEditFueraDeCatalogoHtml, /<option value="Sub vieja" selected>S
 // formMarkup('expense-edit', ...): mismo formulario de alta, precargado con la
 // fila, salvo cuotas_total (no editable por PATCH, ver GASTO_CAMPOS_EDITABLES).
 const expenseMarkupApi = runInNewContext(`
+${slice('const ENTRE_NOSOTROS = ', 'const MESES_LARGO = ')}
+${slice('const grupoIcon = ', 'const capitalize = ')}
 function todayLocalISO() { return '2026-10-17'; }
 function cuotaLabel(r) { return (r.cuotas_total > 1) ? r.cuota_nro + '/' + r.cuotas_total : '—'; }
 const escapeHtml = (value) => String(value ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;');
@@ -374,8 +403,8 @@ const expenseEditMarkup = expenseMarkupApi.formMarkup('expense-edit', expense);
 assert.doesNotMatch(expenseEditMarkup, /name="cuotas_total"/, 'cuotas_total no debe poder editarse desde este form');
 assert.match(expenseEditMarkup, /cuota 2\/3/, 'debe avisar que la edición es solo de esta cuota');
 assert.match(expenseEditMarkup, /id="field-monto"[^>]*value="30"/);
-assert.match(expenseEditMarkup, /id="field-categoria"[^>]*value="Comida"/);
-assert.match(expenseEditMarkup, /id="field-subcategoria"[^>]*value="Almacén"/);
+assert.doesNotMatch(expenseEditMarkup, /categoria/, 'El gasto no pide categoría ni subcategoría');
+assert.match(expenseEditMarkup, /<option value="" selected>[^<]*automático/);
 assert.match(expenseEditMarkup, /id="field-descripcion_original"[^>]*value="Prueba sintética"/);
 assert.match(expenseEditMarkup, /<option value="Efectivo" selected>/);
 assert.match(expenseEditMarkup, /<option value="JD" selected>/);
@@ -397,33 +426,18 @@ assert.match(expenseAltaMarkup, /name="cuotas_total"/, 'El alta sigue permitiend
 // atajos existentes (dinámico, 50/50, manual).
 assert.match(expenseAltaMarkup, /<option value="jd_100"[^>]*>100% JD<\/option>/);
 assert.match(expenseAltaMarkup, /<option value="pinki_100"[^>]*>100% Pinki<\/option>/);
-// Con catálogo real (igual que en el alta, t_ce790609): el alta no debe
-// cambiar su markup exacto al agregar precarga de edición a la misma
-// función (sin selected, sin espacio extra antes de cerrar la etiqueta).
-const expenseAltaConCatalogo = expenseMarkupApi.formMarkup('expense', null, categoriesGastoFixture.categories);
-for (const entry of categoriesGastoFixture.categories) {
-  assert.match(expenseAltaConCatalogo, new RegExp(`<option value="${entry.categoria}">${entry.categoria}</option>`),
-    `El alta con catálogo no debe agregar "selected" a "${entry.categoria}" sin una fila`);
-}
-// Con catálogo real y una fila (expense-edit): categoría y subcategoría
-// deben venir preseleccionadas desde el render inicial, sin pasar por
-// onExpenseCategoriaChange() (que resetearía la subcategoría a '').
-const expenseEditConCatalogo = expenseMarkupApi.formMarkup('expense-edit', expense, categoriesGastoFixture.categories);
-assert.match(expenseEditConCatalogo, /<option value="Comida" selected>Comida<\/option>/);
-assert.match(expenseEditConCatalogo, /<option value="Almacén" selected>Almacén<\/option>/);
-assert.match(expenseEditConCatalogo, /<option value="Hogar">Hogar<\/option>/, 'las demás categorías no deben quedar marcadas');
-
 const expenseTableApi = runInNewContext(`
 ${slice('const escapeHtml = ', 'const fmtARS = ')}
 ${slice('const MAX_SQLITE_ID = ', 'function adaptLiveMovement(')}
 const P1 = 'JD', P2 = 'Pinki';
 ${slice('function getRowPct(', '// ── FILTROS DE DATOS')}
 const TABLE_KEY_MAP = { monto_total: 'monto_propio', pago: 'pagado_por' };
-let tableFiltroCat = '', tableFiltroMedioPago = '', sortState = { key: 'fecha', dir: 'desc' }, personaFiltro = 'comun';
-let gastosTableRows = [{ ...expenseRow, id: bigId, categoria: '<img src=x onerror=alert(1)>',
+let tableFiltroGrupo = '', tableFiltroMedioPago = '', sortState = { key: 'fecha', dir: 'desc' }, personaFiltro = 'comun';
+let gastosTableRows = [{ ...expenseRow, id: bigId, grupo: '<img src=x onerror=alert(1)>',
   descripcion_original: '<svg onload=alert(2)>', monto_propio: expenseRow.monto }];
 let liveMode = true, writePending = false, reloadPending = false, reloadFailed = false;
-function iconFor() { return '🔸'; }
+const SIN_GRUPO = 'Sin grupo';
+function grupoIcon() { return '🔸'; }
 function fmtARS(value) { return '$' + value; }
 function pillClassFor() { return 'pill-jd'; }
 function cuotaLabel() { return '2/3'; }
@@ -447,9 +461,9 @@ const medioPagoFilterElement = (id) => {
 };
 const medioPagoFilterDocument = { getElementById: medioPagoFilterElement, querySelectorAll: () => [] };
 const medioPagoFilterRows = [
-  { ...expense, id: 1, categoria: 'Hogar', medio_pago: 'Efectivo', monto_propio: 100 },
-  { ...expense, id: 2, categoria: 'Hogar', medio_pago: 'Crédito', monto_propio: 200 },
-  { ...expense, id: 3, categoria: 'Comida', medio_pago: 'Débito', monto_propio: 300 },
+  { ...expense, id: 1, grupo: 'Hogar', medio_pago: 'Efectivo', monto_propio: 100 },
+  { ...expense, id: 2, grupo: 'Hogar', medio_pago: 'Crédito', monto_propio: 200 },
+  { ...expense, id: 3, grupo: 'Comida', medio_pago: 'Débito', monto_propio: 300 },
 ];
 const medioPagoFilterApi = runInNewContext(`
 ${slice('const escapeHtml = ', 'const fmtARS = ')}
@@ -457,17 +471,18 @@ ${slice('const MAX_SQLITE_ID = ', 'function adaptLiveMovement(')}
 const P1 = 'JD', P2 = 'Pinki';
 ${slice('function getRowPct(', '// ── FILTROS DE DATOS')}
 const TABLE_KEY_MAP = { monto_total: 'monto_propio', pago: 'pagado_por' };
-let tableFiltroCat = '', tableFiltroMedioPago = '', sortState = { key: 'fecha', dir: 'desc' }, personaFiltro = 'comun';
+let tableFiltroGrupo = '', tableFiltroMedioPago = '', sortState = { key: 'fecha', dir: 'desc' }, personaFiltro = 'comun';
 let gastosTableRows = rows;
 let liveMode = true, writePending = false, reloadPending = false, reloadFailed = false;
-function iconFor() { return '🔸'; }
+const SIN_GRUPO = 'Sin grupo';
+function grupoIcon() { return '🔸'; }
 function fmtARS(value) { return '$' + value; }
 function pillClassFor() { return 'pill-jd'; }
 function cuotaLabel() { return '1/1'; }
 ${slice('function setupTablaMedioPagoSelect(', "document.querySelectorAll('#tabla-gastos thead th[data-key]')")}
 ({ setupTablaMedioPagoSelect, renderGastosTable,
    setFiltroMedioPago(value) { tableFiltroMedioPago = value; },
-   setFiltroCat(value) { tableFiltroCat = value; } })`,
+   setFiltroCat(value) { tableFiltroGrupo = value; } })`,
   { document: medioPagoFilterDocument, rows: medioPagoFilterRows, DATA: { resumen: [] } });
 
 medioPagoFilterApi.setupTablaMedioPagoSelect(medioPagoFilterRows);
@@ -521,10 +536,11 @@ const P1 = 'JD', P2 = 'Pinki';
 ${slice('function getMonthProportion(', 'function getDebtRows(')}
 ${slice('function getRowPct(', 'function setPersonaFiltro(')}
 const TABLE_KEY_MAP = { monto_total: 'monto_propio', pago: 'pagado_por' };
-let tableFiltroCat = '', tableFiltroMedioPago = '', sortState = { key: 'fecha', dir: 'desc' }, personaFiltro = 'comun';
+let tableFiltroGrupo = '', tableFiltroMedioPago = '', sortState = { key: 'fecha', dir: 'desc' }, personaFiltro = 'comun';
 let liveMode = true, writePending = false, reloadPending = false, reloadFailed = false;
 let gastosTableRows = [];
-function iconFor() { return '🔸'; }
+const SIN_GRUPO = 'Sin grupo';
+function grupoIcon() { return '🔸'; }
 function fmtARS(value) { return '$' + (Math.round(value * 100) / 100); }
 function pillClassFor() { return 'pill-jd'; }
 function cuotaLabel() { return '—'; }
@@ -1107,7 +1123,7 @@ function cuotaLabel(row) { return (row.cuota_nro || 1) + '/' + (row.cuotas_total
 ${slice('const escapeHtml = ', 'const fmtARS = ')}
 let liveMode = true, writePending = false, reloadPending = false, reloadFailed = false;
 let currentView = 'fijos';
-let activeForm = null, categoriesGastoCache = null, activeExpenseCatalog = null;
+let activeForm = null, categoriesGastoCache = null, activeFixedCatalog = null;
 const DATA = { gastos: [], ingresos: [], fijos: [] };
 function updateAvailability() {}
 function showWriteNotice() {}
@@ -1313,73 +1329,6 @@ const ingresosLiveHtml = ingresosTableElement('tabla-ingresos-body').innerHTML;
 assert.match(ingresosLiveHtml, /aria-label="Dar de baja ingreso 31 de JD" >Dar de baja<\/button>/,
   'En modo en vivo el botón de baja de ingreso debe estar habilitado');
 
-// Relative periods end today even when future installments exist. The bar chart
-// uses movements through the reference month, including months before the
-// selected period, so this harness supplies synthetic source rows.
-const gastosBarApi = runInNewContext(`
-let capturedConfig = null;
-function destroyChart(key) { delete charts[key]; }
-function renderChart(key, canvas, config) { capturedConfig = config; }
-${source.slice(0, source.indexOf('function fijosDateLabel('))}
-${slice('function gastosBarMonthCutoff(', 'function drillDownToSubcat(')}
-({ DATA, computePeriod, renderGastosBar, setPeriod(value) { period = value; },
-   setFilter(value) { personaFiltro = value; },
-   getConfig() { return capturedConfig; } })`, {
-  document: { getElementById: () => ({}) },
-  Date: class extends Date { constructor(...args) { super(...(args.length ? args : ['2026-10-16T12:00:00Z'])); } },
-});
-gastosBarApi.DATA.gastos = [500, 600, 550, 300, 300, 300, 999, 1234]
-  .map((monto, index) => ({ fecha: `2026-${String(index + 5).padStart(2, '0')}-10`,
-    monto, cuota_nro: index > 5 ? 2 : 1, tipo_proporcion: '50/50' }));
-gastosBarApi.DATA.ingresos = [4000, 4200, 4300, 4600, 4600, 0, 0, 0]
-  .map((monto, index) => ({ fecha: `2026-${String(index + 5).padStart(2, '0')}-10`,
-    monto, persona: 'JD' }));
-gastosBarApi.setPeriod(gastosBarApi.computePeriod('semester'));
-gastosBarApi.renderGastosBar();
-const gastosBarConfig = gastosBarApi.getConfig();
-assert.deepEqual(Array.from(gastosBarConfig.data.labels), ["may '26", "jun '26", "jul '26", "ago '26", "sep '26", "oct '26"],
-  'Las barras deben mostrar los últimos 6 meses hasta hoy, nunca meses futuros');
-assert.deepEqual(Array.from(gastosBarConfig.data.datasets[0].data), [500, 600, 550, 300, 300, 300],
-  'Los montos de gasto deben variar mes a mes, no quedar todos iguales por meses futuros duplicados');
-assert.deepEqual(Array.from(gastosBarConfig.data.datasets[1].data), [4000, 4200, 4300, 4600, 4600, 0],
-  'El ingreso debe verse en los meses que lo tienen cargado, no solo ceros');
-gastosBarApi.setPeriod(gastosBarApi.computePeriod('month', { month: '2026-11' }));
-gastosBarApi.renderGastosBar();
-const futureMonthConfig = gastosBarApi.getConfig();
-assert.deepEqual(Array.from(futureMonthConfig.data.labels),
-  ["jun '26", "jul '26", "ago '26", "sep '26", "oct '26", "nov '26"],
-  'El mes futuro elegido es el extremo derecho de los seis meses, aunque el período global sea de un mes');
-assert.deepEqual(Array.from(futureMonthConfig.data.datasets[0].data), [600, 550, 300, 300, 300, 999],
-  'Los cinco meses previos conservan sus gastos y noviembre incluye la cuota comprometida');
-assert.deepEqual(Array.from(futureMonthConfig.data.datasets[1].data), [4200, 4300, 4600, 4600, 0, 0],
-  'Los ingresos históricos permanecen en su mes y los futuros sin ingreso quedan en cero');
-assert.equal(futureMonthConfig.data.labels.includes("dic '26"), false,
-  'La cuota distinta de diciembre no agrega un mes posterior al elegido');
-
-// A partial range clips only its final month. Earlier months remain complete,
-// including those before the start of the selected period.
-gastosBarApi.setPeriod(gastosBarApi.computePeriod('range', { from: '2026-10-16', to: '2026-11-09' }));
-gastosBarApi.renderGastosBar();
-assert.deepEqual(Array.from(gastosBarApi.getConfig().data.datasets[0].data), [600, 550, 300, 300, 300, 0],
-  'El corte del 9 de noviembre excluye la cuota del día 10 sin recortar octubre');
-assert.deepEqual(Array.from(gastosBarApi.getConfig().data.datasets[1].data), [4200, 4300, 4600, 4600, 0, 0]);
-gastosBarApi.setPeriod(gastosBarApi.computePeriod('range', { from: '2026-10-16', to: '2026-11-10' }));
-gastosBarApi.renderGastosBar();
-assert.deepEqual(Array.from(gastosBarApi.getConfig().data.datasets[0].data), [600, 550, 300, 300, 300, 999],
-  'El día final del rango es inclusivo');
-
-gastosBarApi.setFilter('jd_comun');
-gastosBarApi.renderGastosBar();
-assert.deepEqual(Array.from(gastosBarApi.getConfig().data.datasets[0].data), [300, 275, 150, 150, 150, 499.5],
-  'JD+Común aplica la proporción 50/50 a cada mes, incluida la cuota futura');
-assert.deepEqual(Array.from(gastosBarApi.getConfig().data.datasets[1].data), [4200, 4300, 4600, 4600, 0, 0],
-  'El filtro JD conserva solo sus ingresos');
-gastosBarApi.setFilter('pinki_comun');
-gastosBarApi.renderGastosBar();
-assert.deepEqual(Array.from(gastosBarApi.getConfig().data.datasets[0].data), [300, 275, 150, 150, 150, 499.5]);
-assert.deepEqual(Array.from(gastosBarApi.getConfig().data.datasets[1].data), [0, 0, 0, 0, 0, 0],
-  'El filtro Pinki excluye los ingresos de JD sin alterar los límites mensuales');
-
 console.log('Formularios: rutas, payloads y lectura posterior verificados con fixture de API sintética');
 console.log('Modal: ciclo completo (guardar/cancelar/reabrir) y escape de XSS en detalle de fijos verificados');
 console.log('Revisor d2efc768: fallback de proporción, meses futuros con cuotas, historial de fijos e income-delete verificados');
@@ -1391,6 +1340,8 @@ console.log('Revisor d2efc768: fallback de proporción, meses futuros con cuotas
 // formulario, y escape de nombres maliciosos del catálogo.
 
 const expenseFormSliceSetup = `
+${slice('const ENTRE_NOSOTROS = ', 'const MESES_LARGO = ')}
+${slice('const grupoIcon = ', 'const capitalize = ')}
 ${slice('const escapeHtml = ', 'const fmtARS = ')}
 ${slice('function todayLocalISO(', 'function firstAvailableDate(')}
 ${slice('async function fetchJSON(', 'function requireList(')}
@@ -1429,10 +1380,10 @@ function makeExpenseFormHarness() {
   const document = { getElementById: element, querySelectorAll: () => [], activeElement: null };
   const api = runInNewContext(`'use strict';
     let liveMode = true, writePending = false, reloadPending = false, reloadFailed = false;
-    let activeForm = null, categoriesGastoCache = null, activeExpenseCatalog = null, currentView = 'gastos';
+    let activeForm = null, categoriesGastoCache = null, activeFixedCatalog = null, currentView = 'gastos';
     const DATA = { gastos: [], ingresos: [], fijos: [] };
     ${expenseFormSliceSetup}
-    ({ openForm, closeForm, formMarkup, onExpenseCategoriaChange, collectForm, writeForm, retryFixedCatalog,
+    ({ openForm, closeForm, formMarkup, onFixedCategoriaChange, collectForm, writeForm, retryFixedCatalog,
        get activeForm() { return activeForm; } })`,
     { document, fetch: mockFetch, Date, Number, Math, String, Array, Set,
       FormData: class { constructor(target) { this.target = target; } entries() { return Object.entries(this.target.values || {}); } } });
@@ -1443,81 +1394,45 @@ function makeExpenseFormHarness() {
 //    memoria (una sola llamada al endpoint aunque el form se abra dos veces).
 const successForm = makeExpenseFormHarness();
 successForm.setCategoriesReply({ status: 200, body: categoriesGastoFixture });
-await successForm.api.openForm('expense');
-const categoriasHtml = successForm.element('form-fields').innerHTML;
-assert.match(categoriasHtml, /<select id="field-categoria"/);
-assert.doesNotMatch(categoriasHtml, /list="expense-categories"/, 'Con catálogo disponible no debe quedar el datalist de texto libre');
-for (const entry of categoriesGastoFixture.categories) {
-  assert.match(categoriasHtml, new RegExp(`<option value="${entry.categoria}">${entry.categoria}</option>`),
-    `Falta la categoría "${entry.categoria}" del catálogo en el select`);
-}
-assert.equal(successForm.calls.filter((c) => c.path === '/api/categories?tipo=Gasto').length, 1);
-await successForm.api.openForm('expense');
+await successForm.api.openForm('fixed');
+await successForm.api.openForm('fixed');
 assert.equal(successForm.calls.filter((c) => c.path === '/api/categories?tipo=Gasto').length, 1,
   'Una segunda apertura del form no debe repetir el fetch: caché en memoria durante la sesión');
 
-// 2) Subcategoría dependiente: solo muestra las de la categoría elegida, y se
-//    repuebla (no acumula) al cambiar de categoría.
+// 2) Subcategoría dependiente: sólo las de la categoría elegida, sin acumular.
 successForm.element('field-categoria').value = 'Hogar';
-successForm.api.onExpenseCategoriaChange();
+successForm.api.onFixedCategoriaChange();
 let subcatHtml = successForm.element('field-subcategoria').innerHTML;
-const hogarEntry = categoriesGastoFixture.categories.find((c) => c.categoria === 'Hogar');
-for (const sub of hogarEntry.subcategorias) assert.match(subcatHtml, new RegExp(`>${sub}<`));
+assert.match(subcatHtml, />Alquiler</);
 assert.doesNotMatch(subcatHtml, />Supermercado</, 'No debe mezclar subcategorías de otra categoría');
-
 successForm.element('field-categoria').value = 'Comida';
-successForm.api.onExpenseCategoriaChange();
+successForm.api.onFixedCategoriaChange();
 subcatHtml = successForm.element('field-subcategoria').innerHTML;
 assert.match(subcatHtml, />Supermercado</);
-assert.doesNotMatch(subcatHtml, />Alquiler</, 'Cambiar de categoría repuebla la subcategoría en vez de acumularla');
-assert.match(subcatHtml, /<option value="">Sin subcategoría<\/option>/);
+assert.doesNotMatch(subcatHtml, />Alquiler</);
 
-// 3) El payload de POST /api/expenses sigue igual: categoria/subcategoria
-//    elegidas desde el catálogo viajan como texto plano, sin tocar el contrato.
-const chosenExpenseValues = { fecha: '2026-10-05', monto: '45.50', categoria: 'Hogar',
-  subcategoria: 'Alquiler', descripcion_original: 'Alquiler de octubre', medio_pago: 'Transferencia',
-  pagado_por: 'Común', tarjeta_id: '', tipo_proporcion: 'dinamico', proporcion_jd: '50',
-  proporcion_pinki: '50', cuotas_total: '1' };
-const { payload: chosenPayload, errors: chosenErrors } = successForm.api.collectForm('expense', null, chosenExpenseValues);
-assert.equal(Object.keys(chosenErrors).length, 0);
-assert.equal(chosenPayload.categoria, 'Hogar');
-assert.equal(chosenPayload.subcategoria, 'Alquiler');
-successForm.postQueue.push({ status: 201, body: { expenses: [{ id: 501, ...chosenPayload }] } });
-await successForm.api.writeForm('expense', null, chosenPayload);
-const expensePostCall = successForm.calls.at(-1);
-assert.equal(expensePostCall.path, '/api/expenses');
-const expensePostBody = JSON.parse(expensePostCall.options.body);
-assert.equal(expensePostBody.categoria, 'Hogar');
-assert.equal(expensePostBody.subcategoria, 'Alquiler');
+// 3) El gasto abre sin pedir catálogo (aunque esté caído) y no pide categoría.
+const gastoForm = makeExpenseFormHarness();
+gastoForm.setCategoriesReply('throw');
+await gastoForm.api.openForm('expense');
+assert.equal(gastoForm.calls.length, 0);
+const gastoHtml = gastoForm.element('form-fields').innerHTML;
+assert.doesNotMatch(gastoHtml, /categoria/);
+assert.match(gastoHtml, /<select id="field-grupo"/);
+assert.ok(gastoHtml.indexOf('field-monto') < gastoHtml.indexOf('field-descripcion_original'));
+assert.ok(gastoHtml.indexOf('field-descripcion_original') < gastoHtml.indexOf('field-fecha'));
 
-// 4) Fallback a texto libre si el catálogo no carga (red/HTTP) o viene vacío:
-//    el formulario sigue usable, con un aviso breve, sin romperse.
-const fallbackForm = makeExpenseFormHarness();
-fallbackForm.setCategoriesReply('throw');
-await fallbackForm.api.openForm('expense');
-let fallbackHtml = fallbackForm.element('form-fields').innerHTML;
-assert.doesNotMatch(fallbackHtml, /<select id="field-categoria"/);
-assert.match(fallbackHtml, /id="field-categoria"[^>]*list="expense-categories"/);
-assert.match(fallbackHtml, /No se pudo cargar el catálogo de categorías/);
-
-fallbackForm.setCategoriesReply({ status: 200, body: { categories: [] } });
-await fallbackForm.api.openForm('expense');
-fallbackHtml = fallbackForm.element('form-fields').innerHTML;
-assert.doesNotMatch(fallbackHtml, /<select id="field-categoria"/, 'Un catálogo vacío también debe caer al texto libre');
-assert.match(fallbackHtml, /No se pudo cargar el catálogo de categorías/);
-
-// 5) Escape de XSS: nombres maliciosos de categoría/subcategoría del catálogo
-//    no deben crear elementos al pintarse en los <select>.
+// 4) Escape de XSS: nombres maliciosos del catálogo.
 const xssForm = makeExpenseFormHarness();
 const maliciousCategoria = '<img src=x onerror=alert(1)>';
 const maliciousSubcategoria = '<svg onload=alert(2)>';
 xssForm.setCategoriesReply({ status: 200, body: { categories: [{ categoria: maliciousCategoria, subcategorias: [maliciousSubcategoria] }] } });
-await xssForm.api.openForm('expense');
+await xssForm.api.openForm('fixed');
 const xssFieldsHtml = xssForm.element('form-fields').innerHTML;
 assert.doesNotMatch(xssFieldsHtml, /<img/i);
 assert.match(xssFieldsHtml, /&lt;img src=x onerror=alert\(1\)&gt;/);
 xssForm.element('field-categoria').value = maliciousCategoria;
-xssForm.api.onExpenseCategoriaChange();
+xssForm.api.onFixedCategoriaChange();
 const xssSubHtml = xssForm.element('field-subcategoria').innerHTML;
 assert.doesNotMatch(xssSubHtml, /<svg/i);
 assert.match(xssSubHtml, /&lt;svg onload=alert\(2\)&gt;/);
@@ -1544,10 +1459,10 @@ for (const entry of categoriesGastoFixture.categories) {
 }
 assert.equal(fixedCatalogForm.calls.filter((c) => c.path === '/api/categories?tipo=Gasto').length, 1);
 
-// Subcategoría dependiente: mismo onExpenseCategoriaChange() que gasto, ya
+// Subcategoría dependiente: mismo onFixedCategoriaChange() que gasto, ya
 // que ambos formularios comparten los ids #field-categoria/#field-subcategoria.
 fixedCatalogForm.element('field-categoria').value = 'Hogar';
-fixedCatalogForm.api.onExpenseCategoriaChange();
+fixedCatalogForm.api.onFixedCategoriaChange();
 const fixedSubcatHtml = fixedCatalogForm.element('field-subcategoria').innerHTML;
 assert.match(fixedSubcatHtml, />Alquiler</);
 assert.doesNotMatch(fixedSubcatHtml, />Supermercado</, 'No debe mezclar subcategorías de otra categoría');
@@ -1587,7 +1502,7 @@ assert.match(api.describeForm('fixed-edit', fixedConAmbas, cambiar.payload),
   /categoría: Comida; subcategoría: Supermercado/, 'Revisar debe mostrar ambos valores cambiados');
 
 // Vaciar categoría ("Sin categoría" elegido sobre un fijo que la tenía):
-// el <select> de subcategoría ya quedó resetado por onExpenseCategoriaChange
+// el <select> de subcategoría ya quedó resetado por onFixedCategoriaChange
 // (simulado acá con subcategoria: '') -- ambas viajan null explícito.
 const vaciarCategoriaValues = { ...heredarValues, categoria: '', subcategoria: '' };
 const vaciarCategoria = fixedCatalogForm.api.collectForm('fixed-edit', fixedConAmbas, vaciarCategoriaValues);
@@ -1613,14 +1528,14 @@ assert.match(api.describeForm('fixed-edit', { categoria: 'Hogar', subcategoria: 
   'Si solo se envía categoría null, Revisar debe reflejar la limpieza en cascada del backend');
 
 // Cambio de categoría limpia la subcategoría vieja: simulado de punta a
-// punta con el <select> dependiente real (onExpenseCategoriaChange), no a
+// punta con el <select> dependiente real (onFixedCategoriaChange), no a
 // mano -- así se prueba que el flujo de UI completo (no solo collectForm)
 // termina mandando subcategoria: null cuando la vieja no pertenece a la nueva.
 const cambioCategoriaForm = makeExpenseFormHarness();
 cambioCategoriaForm.setCategoriesReply({ status: 200, body: categoriesGastoFixture });
 await cambioCategoriaForm.api.openForm('fixed-edit');
 cambioCategoriaForm.element('field-categoria').value = 'Comida';
-cambioCategoriaForm.api.onExpenseCategoriaChange();
+cambioCategoriaForm.api.onFixedCategoriaChange();
 assert.equal(cambioCategoriaForm.element('field-subcategoria').value, '',
   'Cambiar de categoría debe resetear la subcategoría elegida');
 const cambioCategoriaValues = { ...heredarValues, categoria: 'Comida', subcategoria: '' };
@@ -1722,13 +1637,6 @@ for (const invalidCategories of [
   assert.equal(malformedForm.calls.filter((call) => call.path === '/api/categories?tipo=Gasto').length, 2,
     'La respuesta inválida no debe quedar cacheada');
 }
-const malformedExpense = makeExpenseFormHarness();
-malformedExpense.setCategoriesReply({ status: 200, body: { categories: [{}] } });
-await malformedExpense.api.openForm('expense');
-assert.match(malformedExpense.element('form-fields').innerHTML, /list="expense-categories"/,
-  'Gastos conserva su fallback de texto libre ante un catálogo malformado');
-assert.doesNotMatch(malformedExpense.element('form-fields').innerHTML, /undefined/);
-
 console.log('Categorías de fijo: select opcional dependiente, caché compartida con gasto y fail-closed con reintento verificados');
 
 // Regresión (revisor, t_38a7253f F1b-fix4 hallazgo 1): el bloqueo fail-closed
@@ -1755,7 +1663,7 @@ assert.equal(hiddenLeakForm.element('form-submit').disabled, false);
 console.log('Fail-closed de fijos: "Revisar" no queda oculto para formularios posteriores (regresión t_38a7253f F1b-fix4)');
 
 // ── CARRERA ASYNC EN openForm (revisor 3f12e4c8, t_ce790609 #1) ─────────────
-// openForm('expense') espera el catálogo con `await`. Si dos aperturas se
+// openForm('fixed') espera el catálogo con `await`. Si dos aperturas se
 // superponen, el modal se cierra antes de resolver, o se abre otro formulario
 // mientras el catálogo sigue pendiente, una resolución tardía (éxito o fallo)
 // nunca debe reconstruir el DOM ni tocar activeForm de una apertura que ya no
@@ -1786,12 +1694,12 @@ function makeRaceExpenseHarness() {
   const document = { getElementById: element, querySelectorAll: () => [], activeElement: null };
   const api = runInNewContext(`'use strict';
     let liveMode = true, writePending = false, reloadPending = false, reloadFailed = false;
-    let activeForm = null, categoriesGastoCache = null, activeExpenseCatalog = null, currentView = 'gastos';
+    let activeForm = null, categoriesGastoCache = null, activeFixedCatalog = null, currentView = 'gastos';
     const DATA = { gastos: [], ingresos: [], fijos: [] };
     ${raceExpenseFormSliceSetup}
-    ({ openForm, closeForm, formMarkup, onExpenseCategoriaChange, collectForm, writeForm,
+    ({ openForm, closeForm, formMarkup, onFixedCategoriaChange, collectForm, writeForm,
        get activeForm() { return activeForm; },
-       get activeExpenseCatalog() { return activeExpenseCatalog; } })`,
+       get activeFixedCatalog() { return activeFixedCatalog; } })`,
     { document, fetch: mockFetch, Date, Number, Math, String, Array, Set,
       FormData: class { constructor(target) { this.target = target; } entries() { return Object.entries(this.target.values || {}); } } });
   return {
@@ -1813,8 +1721,8 @@ function makeRaceExpenseHarness() {
 //    resuelve OK primero; después, la primera falla tarde. La UI y el
 //    activeForm de la segunda deben quedar intactos, sin caer al fallback.
 const race1 = makeRaceExpenseHarness();
-const open1 = race1.api.openForm('expense');
-const open2 = race1.api.openForm('expense');
+const open1 = race1.api.openForm('fixed');
+const open2 = race1.api.openForm('fixed');
 assert.equal(race1.categoriesRequests(), 2, 'Dos aperturas en carrera deben disparar dos pedidos de catálogo');
 
 race1.resolveAt(1, categoriesGastoFixture);
@@ -1822,9 +1730,9 @@ await open2;
 const htmlAfterSecond = race1.element('form-fields').innerHTML;
 assert.match(htmlAfterSecond, /<select id="field-categoria"/, 'La segunda apertura debe pintar el catálogo recibido');
 assert.equal(race1.element('form-modal').hidden, false);
-assert.equal(race1.api.activeForm.kind, 'expense');
+assert.equal(race1.api.activeForm.kind, 'fixed');
 assert.equal(race1.api.activeForm.confirmed, false);
-assert.equal(Array.from(race1.api.activeExpenseCatalog).length, categoriesGastoFixture.categories.length);
+assert.equal(Array.from(race1.api.activeFixedCatalog).length, categoriesGastoFixture.categories.length);
 const activeFormSnapshotAfterSecond = JSON.stringify(race1.api.activeForm);
 const focusAfterSecond = race1.document.activeElement;
 assert.ok(focusAfterSecond, 'La segunda apertura exitosa debe mover el foco dentro del modal');
@@ -1846,7 +1754,7 @@ assert.equal(race1.document.activeElement, focusAfterSecond, 'Un fallo tardío n
 const race2 = makeRaceExpenseHarness();
 const trigger = race2.element('add-expense-btn');
 race2.document.activeElement = trigger;
-const open3 = race2.api.openForm('expense');
+const open3 = race2.api.openForm('fixed');
 assert.equal(race2.categoriesRequests(), 1);
 assert.equal(race2.api.activeForm.returnFocus, trigger, 'openForm debe recordar el foco de origen');
 race2.api.closeForm();
@@ -1866,7 +1774,7 @@ assert.equal(race2.document.activeElement, trigger, 'La resolución tardía no d
 // 3) Abrir otro formulario (ingreso) mientras el catálogo de gasto sigue
 //    pendiente: la resolución tardía no debe pisar el formulario vigente.
 const race3 = makeRaceExpenseHarness();
-const open4 = race3.api.openForm('expense');
+const open4 = race3.api.openForm('fixed');
 assert.equal(race3.categoriesRequests(), 1);
 race3.api.openForm('income');
 assert.equal(race3.element('form-title').textContent, 'Agregar ingreso');
@@ -1890,7 +1798,7 @@ assert.equal(race3.api.activeForm.kind, 'income');
 const race4 = makeRaceExpenseHarness();
 const trigger4 = race4.element('add-expense-btn');
 race4.document.activeElement = trigger4;
-const open5 = race4.api.openForm('expense');
+const open5 = race4.api.openForm('fixed');
 assert.equal(race4.element('form-modal').hidden, false,
   'El modal debe mostrarse de inmediato en estado de carga, sin esperar el catálogo');
 assert.match(race4.element('form-fields').innerHTML, /Cargando categorías/);
@@ -1921,7 +1829,7 @@ assert.equal(race4.document.activeElement, trigger4, 'La resolución tardía no 
 const race5 = makeRaceExpenseHarness();
 const trigger5 = race5.element('add-expense-btn');
 race5.document.activeElement = trigger5;
-const open6 = race5.api.openForm('expense');
+const open6 = race5.api.openForm('fixed');
 race5.dispatchEscape();
 assert.equal(race5.element('form-modal').hidden, true);
 const fieldsHtmlAfterEscape5 = race5.element('form-fields').innerHTML;
@@ -1938,17 +1846,17 @@ assert.equal(race5.document.activeElement, trigger5, 'El fallo tardío no debe r
 
 // 6) Doble apertura con catálogo pendiente (revisor bdc70c13, t_ce790609): la
 //    primera apertura mueve el foco a Cancelar mientras carga; una segunda
-//    openForm('expense') disparada en ese estado NO debe tomar Cancelar como
+//    openForm('fixed') disparada en ese estado NO debe tomar Cancelar como
 //    disparador. El returnFocus debe seguir siendo "Agregar gasto", y Escape
 //    real debe devolver el foco ahí.
 const race6 = makeRaceExpenseHarness();
 const trigger6 = race6.element('add-expense-btn');
 race6.document.activeElement = trigger6;
-const open7 = race6.api.openForm('expense');
+const open7 = race6.api.openForm('fixed');
 assert.equal(race6.api.activeForm.returnFocus, trigger6, 'Primera apertura debe recordar el disparador original');
 assert.equal(race6.document.activeElement, race6.element('form-close'), 'La primera apertura mueve el foco a Cancelar mientras carga');
 
-const open8 = race6.api.openForm('expense');
+const open8 = race6.api.openForm('fixed');
 assert.equal(race6.categoriesRequests(), 2, 'La segunda apertura dispara un segundo pedido de catálogo');
 assert.equal(race6.api.activeForm.returnFocus, trigger6,
   'Una segunda apertura con el modal ya abierto debe conservar el returnFocus original, no Cancelar');
@@ -1969,8 +1877,8 @@ assert.equal(race6.document.activeElement, trigger6, 'El foco sigue en el dispar
 const race7 = makeRaceExpenseHarness();
 const trigger7 = race7.element('add-expense-btn');
 race7.document.activeElement = trigger7;
-const open9 = race7.api.openForm('expense');
-const open10 = race7.api.openForm('expense');
+const open9 = race7.api.openForm('fixed');
+const open10 = race7.api.openForm('fixed');
 assert.equal(race7.api.activeForm.returnFocus, trigger7,
   'Una segunda apertura con el modal ya abierto debe conservar el returnFocus original ante Cancelar también');
 
@@ -2198,7 +2106,7 @@ let activeForm = null;
 let liveMode = true, writePending = false, reloadPending = false, reloadFailed = false, inventoryAvailable = true;
 const DATA = { gastos: [], ingresos: [], fijos: [], inventario: [bienConUsdPrecargado, bienSinUsd] };
 ${slice('const MAX_SQLITE_ID = ', 'function adaptLiveMovement(')}
-${slice('const INVENTARIO_ESTADOS = ', 'const iconFor = ')}
+${slice('const INVENTARIO_ESTADOS = ', 'const grupoIcon = ')}
 ${slice('const escapeHtml = ', 'const fmtARS = ')}
 let inventoryUsdEditedManually = false;
 ${slice('function formField(', 'function closeForm(')}
@@ -2229,7 +2137,7 @@ console.log('Inventario: inventoryUsdEditedManually se inicializa según precio_
 const inventoryMarkupApi = runInNewContext(`
 function todayLocalISO() { return '2026-10-17'; }
 const escapeHtml = (value) => String(value ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;');
-${slice('const INVENTARIO_ESTADOS = ', 'const iconFor = ')}
+${slice('const INVENTARIO_ESTADOS = ', 'const grupoIcon = ')}
 ${slice('function formField(', 'async function openForm(')}
 ({ formMarkup })`, { DATA: { inventario: [] } });
 
@@ -2304,7 +2212,7 @@ let liveMode = true, inventoryAvailable = true, writePending = false, reloadPend
 let currentView = 'inventario', inventarioFiltroEstado = 'Activo', inventarioRowsRendered = [];
 function fmtARS(value) { return '$' + value; }
 function fmtUSD(value) { return 'U$D ' + value; }
-${slice('const INVENTARIO_ESTADOS = ', 'const iconFor = ')}
+${slice('const INVENTARIO_ESTADOS = ', 'const grupoIcon = ')}
 ${slice('const escapeHtml = ', 'const fmtARS = ')}
 ${slice('const MAX_SQLITE_ID = ', 'function adaptLiveMovement(')}
 ${slice('function getInventarioCotizacion(', '// ── IMPRIMIR')}

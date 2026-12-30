@@ -650,3 +650,9 @@ Se añadieron pruebas deterministas para esas carreras, gate, pausa y auditoría
 Después de que `782fb0f3` superara Node 55/55, el coordinador reprodujo en Chromium una segunda pérdida de edición: `handleSuperStockBlur()` reconstruía `supermercado-content` al salir de un campo limpio, eliminaba el siguiente input o botón antes del click/focus y la edición no llegaba a PATCH. El `finally` de un guardado podía reconstruir otra fila. En este candidato, `renderSupermercadoList()` reconcilia secciones y artículos por ID; las lecturas y verificaciones actualizan metadatos, estado, barras y resúmenes sin reemplazar inputs ni acciones. El valor de un input sin borrador se sincroniza cuando deja de estar enfocado. Cambios de agrupación mueven el mismo artículo y recuperan foco/caret; el filtro explícito y los borradores se conservan. Pruebas nuevas de funciones reales cubren la transición hacia otro stock e Historial, metadatos y GET tardío con reagrupación.
 
 **Pendiente:** esta corrección no tiene pruebas ejecutadas en el wrapper. El 55/55 era previo; el coordinador debe repetir Node y Chromium en 320/390/768/1280 más el escenario avanzado. No hay aceptación de Juan ni publicación. Solo se editaron rutas F4 QA2 frontend/pruebas/documentación autorizadas; no se tocó backend, DB real, main, infraestructura, recetas ni PDF.
+
+## Grupos de gasto y deudas anotadas (2026-12-30)
+
+El gasto no tiene categoría visible: tiene un `grupo` calculado al leer por `lab/clasificador.py` (única fuente; `GRUPO_ICONS` en app.js repite los nombres). `gastos.categoria`/`subcategoria` quedan como dato histórico y como pista; el alta web guarda `Sin clasificar`. Telegram y los fijos siguen usando el catálogo. Para sumar una palabra: `_FUERTES` (gana a la categoría vieja) o `_DEBILES` (sólo decide sin categoría vieja).
+
+`deuda_arrastres` guarda toda deuda que no es un gasto: restos del Arranque y deudas anotadas a mano (`/api/debts`). Nunca cargar una deuda como gasto.
