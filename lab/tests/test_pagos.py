@@ -49,7 +49,8 @@ class PagosTest(WsgiApiTestCase):
             vista = body["payment"]
             status, body, _ = self.request("POST", "/api/debts/pagos", {
                 **datos, "simular": False,
-                "esperado": {"antes": vista["antes"], "dolar": vista["dolar"]["venta"] if vista["dolar"] else None}})
+                "esperado": {"antes": vista["antes"], "dolar": vista["dolar"]["venta"] if vista["dolar"] else None,
+                             "partes": vista["partes"]}})
             if status == 200:
                 self.assertEqual({k: v for k, v in vista.items()}, body["payment"], "lo confirmado es lo revisado")
         self.assertEqual(status, esperado_status, body)
@@ -134,10 +135,16 @@ class PagosTest(WsgiApiTestCase):
         d, _ = self.deuda(1000), self.deuda(5000)
         primero, segundo = self.pagar(400, aplica_a=d["id"]), self.pagar(600, aplica_a=d["id"])
         self.assertEqual(self.request("DELETE", f"/api/debts/pagos/{primero['pago_id']}")[0], 409)
+        self.assertEqual([p["pago_id"] for p in self.resumen()["debt_payments_undoable"]], [segundo["pago_id"]])
         self.assertEqual(self.request("DELETE", f"/api/debts/pagos/{segundo['pago_id']}")[0], 200)
-        self.assertEqual(self.neto(), 5600)
+        self.assertEqual((self.neto(), self.resumen()["debt_payments_undoable"]), (5600, []))
         self.assertEqual(self.request("DELETE", f"/api/debts/pagos/{primero['pago_id']}")[0], 200)
         self.assertEqual(self.neto(), 6000)
+
+    def test_monto_que_no_alcanza_a_descontar_nada_se_rechaza(self):
+        d = self.deuda(100, "USD")
+        self.pagar(0.05, 400)
+        self.pagar(0.05, 400, aplica_a=d["id"])
 
     def test_sin_partes_en_cero_por_redondeo(self):
         self.deuda(10, "USD", fecha="2026-04-01")
@@ -171,15 +178,18 @@ class PagosTest(WsgiApiTestCase):
     # --- consistencia ---
     def test_doble_toque_registra_una_vez(self):
         self.deuda(1000)
-        datos = self.pago(100, simular=False, esperado={"antes": 1000, "dolar": None})
+        datos = self.pago(100, simular=False, esperado={"antes": 1000, "dolar": None, "partes": [
+            {"moneda": "ARS", "monto": 100, "aplica_a": None}]})
         self.assertFalse(self.request("POST", "/api/debts/pagos", datos)[1]["payment"]["repetido"])
         self.assertTrue(self.request("POST", "/api/debts/pagos", datos)[1]["payment"]["repetido"])
         self.assertEqual(self.neto(), 900)
 
     def test_409_si_cambio_la_deuda_o_el_dolar(self):
         self.deuda(100, "USD")
-        bien = {"antes": 165500, "dolar": 1655}
-        for mal in ({**bien, "antes": 1}, {**bien, "dolar": 1600}):
+        partes = self.request("POST", "/api/debts/pagos", self.pago(10))[1]["payment"]["partes"]
+        bien = {"antes": 165500, "dolar": 1655, "partes": partes}
+        for mal in ({**bien, "antes": 1}, {**bien, "dolar": 1600},
+                    {**bien, "partes": [{**partes[0], "debia": 99}]}):
             self.assertEqual(self.request("POST", "/api/debts/pagos", self.pago(10, simular=False, esperado=mal))[0], 409)
         self.assertEqual(self.neto(), 165500)
 
@@ -190,7 +200,7 @@ class PagosTest(WsgiApiTestCase):
         dolar.consultar.reset_mock()
         self.venta = 1900.0
         status, _, _ = self.request("POST", "/api/debts/pagos", self.pago(
-            10, simular=False, esperado={"antes": vista["antes"], "dolar": 1655}))
+            10, simular=False, esperado={"antes": vista["antes"], "dolar": 1655, "partes": vista["partes"]}))
         self.assertEqual(status, 200)
         dolar.consultar.assert_not_called()
 
@@ -235,6 +245,10 @@ class PagosTest(WsgiApiTestCase):
                 db.reabrir_arranque(conn, "2026-04", "t", transferida, neta)
                 self.venta = 1800.0
                 self.assertEqual(self.neto(), esperado)
+                import json
+                antes, despues = conn.execute("SELECT antes_json, despues_json FROM auditoria WHERE tabla = 'deuda_arrastres' "
+                                              "AND accion = 'reabrir' ORDER BY id DESC LIMIT 1").fetchone()
+                self.assertEqual((json.loads(antes)["monto_usd"], json.loads(despues)["saldado"]), (100, None))
 
     # --- cotización ---
     def test_sin_red_sigue_con_la_ultima(self):
@@ -243,7 +257,8 @@ class PagosTest(WsgiApiTestCase):
             "fecha": "2026-04-10", "deudor": "Pinki", "monto": 1, "nota": "x", "moneda": "USD"})[0], 503)
         dolar.consultar.side_effect = lambda: 1655.0
         self.deuda(100, "USD")
-        dolar.consultar.side_effect = OSError("sin red")
+        import http.client
+        dolar.consultar.side_effect = http.client.IncompleteRead(b"")
         r = self.resumen()
         self.assertEqual((r["debt_pending_through_month"]["monto"], r["dollar"]["venta"]), (165500, 1655))
         dolar.consultar.reset_mock()

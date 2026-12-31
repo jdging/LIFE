@@ -827,7 +827,8 @@ class _App:
         if not isinstance(data["simular"], bool) or not data["simular"] and esperado is None:
             return self._error(start_response, 400, "para confirmar se requiere esperado.")
         if esperado is not None and not (
-            isinstance(esperado, dict) and set(esperado) == {"antes", "dolar"} and numero(esperado["antes"])
+            isinstance(esperado, dict) and set(esperado) == {"antes", "dolar", "partes"} and numero(esperado["antes"])
+            and isinstance(esperado["partes"], list)
             and (esperado["dolar"] is None or numero(esperado["dolar"]))
         ):
             return self._error(start_response, 400, "esperado inválido.")
@@ -1470,7 +1471,9 @@ class _App:
 
         if month is not None:
             cotizacion = dolar.actualizar(conn) if self._hay_deuda_usd(conn) else None
-            return self._json(start_response, 200, {**self._build_month_summary(conn, month), "dollar": cotizacion})
+            return self._json(start_response, 200, {**self._build_month_summary(conn, month), "dollar": cotizacion,
+                "debt_payments_undoable": [_public_carryover(row) for row in pagos.pagos_que_completaron(conn)],
+            })
 
         meses = self._meses_presentes(conn)
         resumenes = [self._build_month_summary(conn, mes) for mes in meses]

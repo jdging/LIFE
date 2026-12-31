@@ -6,6 +6,7 @@
 - Un pago en pesos a una deuda en US$ descuenta dólares al valor del día: lo ya pagado no se encarece. A cuenta de todo cubre primero los pesos y después los dólares, de la deuda más vieja a la más nueva.
 - Dólar oficial venta guardado en el servidor (`lab/dolar.py`, vigencia una hora); sin red sigue con el último y la pantalla avisa si tiene más de un día.
 - Revisar simula en el servidor; al confirmar se exige la misma deuda y el mismo dólar (409 si cambiaron). `pago_id` evita duplicados.
+- `saldado_por` guarda qué pago completó una deuda puntual, para poder deshacerlo. "Saldar gastos y deudas" ahora llega hasta el mes en pantalla: antes saldaba también cuotas futuras.
 - Al reabrir un cierre ya transferido, lo que era US$ queda en pesos.
 - El detalle de deuda pasó de tabla a lista. Los fijos siguen saldándose al cerrar su mes.
 

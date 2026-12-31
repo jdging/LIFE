@@ -405,6 +405,7 @@ function adaptSummary(row) {
     debt_month: debtMonth, debt_pending_through_month: debtPending,
     debt_status: row.debt_status,
     debt_carryovers: adaptCarryovers(row.debt_carryovers_pending), dollar: row.dollar || null,
+    pagosCerrados: adaptCarryovers(row.debt_payments_undoable),
   };
 }
 
@@ -494,7 +495,7 @@ async function loadLive() {
     tarjetaVencimientos: requireList(tarjetaVencimientos, 'vencimientos'),
   };
   Object.assign(DATA, next, {
-    loadErrors: {}, deudaPendiente: current.debt_pending_through_month, arrastres: current.debt_carryovers, dolar: current.dollar,
+    loadErrors: {}, deudaPendiente: current.debt_pending_through_month, arrastres: current.debt_carryovers, dolar: current.dollar, pagosCerrados: current.pagosCerrados,
     fijosAbiertos,
   });
   liveMode = true;
@@ -522,6 +523,7 @@ async function loadSnapshot() {
   DATA.resumen = r.status === 'fulfilled' ? r.value : [];
   DATA.deudaPendiente = d.status === 'fulfilled' ? d.value : null;
   DATA.arrastres = [];
+  DATA.pagosCerrados = [];
   DATA.fijosAbiertos = null;
   // Sin equivalente de snapshot para inventario (tabla nueva, sin archivo
   // data/inventario.json): esta pestaña queda vacía y de solo lectura hasta
@@ -1560,6 +1562,7 @@ async function openForm(kind, id = null) {
   if (!liveMode || writePending || reloadPending || reloadFailed) return;
   if (kind.startsWith('inventory') && !inventoryAvailable) return;
   const source = kind.startsWith('expense') ? DATA.gastos
+    : kind === 'debt-pago-delete' ? [...DATA.arrastres, ...(DATA.pagosCerrados || [])]
     : kind.startsWith('debt') ? DATA.arrastres
     : kind.startsWith('income') ? DATA.ingresos
     : kind.startsWith('inventory') ? DATA.inventario
@@ -2292,7 +2295,7 @@ async function handleFormSubmit(event) {
         const vista = result.payment;
         if (vista.repetido) throw new Error('Ese pago ya había quedado guardado. Recargá la página para verlo.');
         texto = describePago(payload, vista);
-        Object.assign(payload, { simular: false, esperado: { antes: vista.antes, dolar: vista.dolar?.venta ?? null } });
+        Object.assign(payload, { simular: false, esperado: { antes: vista.antes, dolar: vista.dolar?.venta ?? null, partes: vista.partes } });
       } catch (error) {
         if (activeForm === form) errorBox.textContent = error.message.replace(/^HTTP \d+: /, '');
         return;
@@ -3523,6 +3526,9 @@ function renderDeudaDetail() {
   };
   const gastos = rows.filter((r) => !esCuotaFutura(r)).map(gastoItem);
   const futuras = rows.filter(esCuotaFutura).reverse().map(gastoItem);
+  // Un pago que terminó de saldar una deuda ya no está pendiente: se lista aparte para poder deshacerlo.
+  const cerrados = (DATA.pagosCerrados || []).filter((a) => !arrastres.some((x) => x.pago_id === a.pago_id))
+    .map((a) => item(`${escapeHtml(a.acreedor)}: ${escapeHtml(a.nota)}`, '', escapeHtml(a.fecha), boton('debt-pago-delete', a.id, 'Deshacer', `Deshacer: ${a.nota}`)));
   const hay = rows.length + arrastres.length > 0;
   const dolar = DATA.dolar && anotadas.some((a) => a.usd !== null) ? `<p class="form-help">Las deudas en dólares siguen al oficial. ${dolarTexto(DATA.dolar)}</p>` : '';
   inner.innerHTML = `
@@ -3530,11 +3536,11 @@ function renderDeudaDetail() {
     <div class="fijos-actions">
       <button type="button" class="btn-print" data-write-action onclick="openForm('debt-pago')" ${off}>Registrar un pago</button>
       <button type="button" class="fijos-secondary" data-write-action onclick="openForm('debt')" ${off}>Anotar una deuda</button>
-      ${hay ? `<button type="button" class="fijos-secondary" data-write-action onclick="openForm('expense-saldar-todas')" ${off}>Saldar gastos y deudas (${fmtPesos(arranqueDebtPesos(net))})</button>` : ''}
+      ${net ? `<button type="button" class="fijos-secondary" data-write-action onclick="openForm('expense-saldar-todas')" ${off}>Saldar gastos y deudas (${fmtPesos(arranqueDebtPesos(net))})</button>` : ''}
     </div>
     ${canWrite ? '' : '<p class="form-help">Los cambios requieren conexión en vivo.</p>'}
     ${dolar}
-    ${grupo('Deudas anotadas', deudas)}${grupo('Pagos a cuenta', cuenta)}${grupo(`Gastos sin saldar (${gastos.length})`, gastos)}${grupo(`Cuotas de los próximos meses (${futuras.length})`, futuras)}
+    ${grupo('Deudas anotadas', deudas)}${grupo('Pagos a cuenta', cuenta)}${grupo('Pagos que terminaron de saldar una deuda', cerrados)}${grupo(`Gastos sin saldar (${gastos.length})`, gastos)}${grupo(`Cuotas de los próximos meses (${futuras.length})`, futuras)}
     ${hay ? '<p class="form-help">Los fijos no se saldan acá, sino al cerrar su mes.</p>' : '<div class="empty-state">Sin gastos ni deudas anotadas pendientes.</div>'}`;
 }
 

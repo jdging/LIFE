@@ -42,7 +42,7 @@ test('Revisar simula en el servidor y muestra debía, paga y queda', async () =>
   assert.match(f.el['form-confirm'].textContent, /debía US\$500, paga US\$120.85, queda US\$379.15/);
   assert.match(f.el['form-confirm'].textContent, /antes Pinki le debe a JD \$827500; ahora Pinki le debe a JD \$627500/);
   assert.match(f.el['form-confirm'].textContent, /Oficial venta \$1655/);
-  assert.equal(JSON.stringify(f.ctx.activeForm.payload.esperado), '{"antes":827500,"dolar":1655}');
+  assert.equal(JSON.stringify(f.ctx.activeForm.payload.esperado), JSON.stringify({ antes: 827500, dolar: 1655, partes: vista.partes }));
   assert.equal(f.ctx.activeForm.payload.simular, false);
   assert.equal(f.ctx.activeForm.payload.pago_id, 'abc');
 });

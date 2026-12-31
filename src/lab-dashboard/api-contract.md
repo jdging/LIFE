@@ -61,8 +61,8 @@ El dashboard (`app.js`) solo conoce la primera capa: llama a rutas relativas
 | `grupo` en gastos | Alta y PATCH aceptan `grupo` (manual; `null` en PATCH = automático). `categoria` es opcional en el alta | Toda lectura de gasto trae `grupo` y `grupo_origen` |
 | `POST /api/expenses/grupo-sugerido` | `descripcion` | `{"grupo":"…","grupo_origen":"…"}`; no escribe |
 | `POST /api/debts` | `fecha` (no futura), `deudor` (JD/Pinki), `monto`, `nota`, `moneda` opcional (ARS/USD: `monto` en dólares, sigue al oficial) | `201 {"debt":{...}}`; suma a la deuda, no a gastos |
-| `POST /api/debts/pagos` | `pago_id` (UUID), `mes` en pantalla, `fecha`, `pagador`, `moneda`, `monto`, `aplica_a` (id o `null`), `simular`; al confirmar `esperado:{antes,dolar}` | `{"payment":{antes,despues,partes,saldado_todo,dolar,repetido}}`; `409` si cambió la deuda o el dólar |
-| `DELETE /api/debts/pagos/:pago_id` | Sin cuerpo | `{"deleted":true,"pago_id":"…"}`; `409` si ya saldó una deuda |
+| `POST /api/debts/pagos` | `pago_id` (UUID), `mes` en pantalla, `fecha`, `pagador`, `moneda`, `monto`, `aplica_a` (id o `null`), `simular`; al confirmar `esperado:{antes,dolar,partes}` tal como los devolvió la simulación | `{"payment":{antes,despues,partes,saldado_todo,dolar,repetido}}`; `409` si cambió la deuda o el dólar |
+| `DELETE /api/debts/pagos/:pago_id` | Sin cuerpo | `{"deleted":true,"pago_id":"…"}`; reabre la deuda puntual que completó; `409` si quedó dentro de un saldado posterior |
 | `POST /api/debts/:id/saldar`, `DELETE /api/debts/:id` | Sin cuerpo | `{"debt":{...}}` / `{"deleted":true,"id":N}`; `404` no existe, `409` ya saldada |
 | `DELETE /api/expenses/:id` | Sin cuerpo | `{"deleted":true,"id":N}` |
 | `POST /api/expenses/:id/saldar` | Sin cuerpo | `{"expense":{...}}`; `404` si no existe, `409` si ya está borrado, ya saldado, o `pagado_por='Común'` |

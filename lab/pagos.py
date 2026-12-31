@@ -97,7 +97,12 @@ def registrar_pago(conn, pago, actor, *, simular):
         if esperado is not None and (abs(esperado["antes"] - antes) >= 0.01 or esperado["dolar"] != venta):
             raise PagoConflict("La deuda o el dólar cambiaron desde que lo revisaste. Volvé a revisarlo.")
         partes = _repartir(pago, filas, venta, antes)
+        if not partes or any(moneda == "USD" and monto < _MINIMO_USD for moneda, monto, _ in partes):
+            raise ValueError("El monto es demasiado chico para descontar algo.")
         deudas = {f["id"]: {"nota": f["nota"], "debia": _queda(f, filas)} for f in filas if f["tipo"] == "deuda"}
+        vista = [{"moneda": m, "monto": v, "aplica_a": d, **deudas.get(d, {})} for m, v, d in partes]
+        if esperado is not None and esperado["partes"] != vista:
+            raise PagoConflict("La deuda cambió desde que lo revisaste. Volvé a revisarlo.")
         receptor = "JD" if pago["pagador"] == "Pinki" else "Pinki"
         nota = f"Pagó {'US$' if pago['moneda'] == 'USD' else '$'} {_numero(pago['monto'])}"
         if pago["moneda"] == "USD" or any(moneda == "USD" for moneda, _, _ in partes):
@@ -132,8 +137,17 @@ def registrar_pago(conn, pago, actor, *, simular):
     return {
         "pago_id": pago["pago_id"], "repetido": False, "antes": antes, "despues": 0.0 if saldado_todo else despues,
         "saldado_todo": saldado_todo, "dolar": cotizacion,
-        "partes": [{"moneda": m, "monto": v, "aplica_a": d, **deudas.get(d, {})} for m, v, d in partes],
+        "partes": vista,
     }
+
+
+def pagos_que_completaron(conn, limite=5):
+    """Últimos pagos que terminaron de saldar una deuda puntual y todavía se
+    pueden deshacer: ya no figuran entre los pendientes."""
+    return [dict(f) for f in conn.execute(
+        "SELECT * FROM deuda_arrastres p WHERE tipo = 'pago' AND saldado_por = pago_id AND NOT EXISTS ("
+        "SELECT 1 FROM deuda_arrastres o WHERE o.pago_id = p.pago_id AND o.saldado IS NOT NULL "
+        "AND o.saldado_por IS NOT p.pago_id) GROUP BY pago_id ORDER BY id DESC LIMIT ?", (limite,))]
 
 
 def eliminar_pago(conn, pago_id, actor):

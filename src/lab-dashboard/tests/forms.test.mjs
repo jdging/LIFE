@@ -670,7 +670,7 @@ ${slice('function renderDeudaDetail(', 'function renderIngresosView(')}
 // El desglose con fijos se prueba en deuda-total.test.mjs.
 function deudaDesgloseHtml() { return ''; }
 function fmtPesos(value) { return '$ ' + Math.round(value); }
-({ renderDeudaDetail })`, { document: deudaDetailDocument, DATA: { loadErrors: {}, gastos: [
+({ renderDeudaDetail })`, { document: deudaDetailDocument, DATA: { loadErrors: {}, pagosCerrados: [{ id: 9, acreedor: 'Pinki', deudor: 'JD', nota: 'Pagó $ 5', fecha: '2026-09-02', pago_id: 'x' }], gastos: [
   { id: 11, fecha: '2026-09-01', monto: 1000, pagado_por: 'JD', categoria: 'Hogar',
     tipo_proporcion: 'custom', proporcion_jd: 50, proporcion_pinki: 50, saldado: null },
 ] } });
@@ -679,6 +679,8 @@ const deudaDetailHtml = deudaDetailElements.get('deuda-detail-inner').innerHTML;
 assert.doesNotMatch(deudaDetailHtml, /<table/, 'En el celular es una lista, no una tabla de 8 columnas');
 assert.match(deudaDetailHtml, /Pinki debe \$ 500/);
 assert.match(deudaDetailHtml, /Registrar un pago/);
+assert.match(deudaDetailHtml, /Pagos que terminaron de saldar una deuda[\s\S]*openForm\('debt-pago-delete'/);
+assert.doesNotMatch(deudaDetailHtml, /expense-saldar-todas/, 'Con la deuda en cero no se ofrece saldar todo');
 
 const fixedControls = new Map([
   ['field-responsable', { value: 'Común' }],
