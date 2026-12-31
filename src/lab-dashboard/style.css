@@ -2002,3 +2002,13 @@ body.arranque-open { overflow: hidden; }
   body.printing-arranque .am-ledger-row { padding: 3px 0; }
   body.printing-arranque .am-note { padding: 5px 10px; }
 }
+
+/* Aviso de ajuste de alquiler */
+.alquiler-aviso { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; margin: 0 0 14px; padding: 12px 16px; border: 1px solid rgba(95, 125, 82, .25); border-left: 4px solid var(--green-deep); border-radius: 10px; }
+.alquiler-aviso[hidden] { display: none; }
+.alquiler-aviso.destacado { border-left-color: var(--mustard); }
+.alquiler-titulo { margin: 0; font-weight: 600; }
+.alquiler-detalle { margin: 4px 0 0; font-size: 14px; }
+.alquiler-acciones { display: flex; flex-wrap: wrap; gap: 8px; }
+.alquiler-acciones .fijos-secondary { display: inline-flex; align-items: center; min-height: 44px; text-decoration: none; }
+@media print { .alquiler-aviso { display: none !important; } }

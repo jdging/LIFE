@@ -647,6 +647,7 @@ function renderView(v, enteringView = false) {
   else if (v === 'recetas') ensureRecetasLoaded(enteringView);
   else if (v === 'inventario') renderInventarioView();
   // Inversiones y Presupuesto se quedan en el estado vacío ya maquetado en index.html.
+  if (typeof renderAlquilerAviso === 'function') renderAlquilerAviso();
 }
 
 // ── PERÍODO ──────────────────────────────────────────────────────────────
@@ -6462,6 +6463,138 @@ function consumeAccionDeepLink() {
   params.delete('accion');
   const query = params.toString();
   window.history.replaceState(null, '', window.location.pathname + (query ? `?${query}` : '') + window.location.hash);
+}
+
+// ── ALQUILER: AVISO DE AJUSTE POR ICL ─────────────────────────────────────
+// Contrato: $1.200.000 desde el 01/02/2026, ajuste cada 4 meses por ICL (BCRA, variable 40).
+const ALQUILER = {
+  base: 1200000,
+  inicio: '2026-02-01',
+  meses: 4,
+  link: 'https://arquiler.com/?amount=1200000&date=2026-02-01&months=4&rate=icl',
+  api: 'https://api.bcra.gob.ar/estadisticas/v4.0/monetarias/40?limit=1000&desde=',
+};
+let iclCache = null;
+let iclEstado = 'sin-pedir';
+
+function alquilerFechas(hoy) {
+  const [year, month] = ALQUILER.inicio.split('-').map(Number);
+  let anterior = ALQUILER.inicio;
+  for (let n = 1; ; n += 1) {
+    const total = month - 1 + n * ALQUILER.meses;
+    const fecha = `${year + Math.floor(total / 12)}-${String((total % 12) + 1).padStart(2, '0')}-01`;
+    if (fecha > hoy) return { anterior, proximo: fecha };
+    anterior = fecha;
+  }
+}
+
+// Con el ICL del día de ajuste el monto es oficial; antes, es parcial con el último publicado.
+function alquilerMonto(serie, fecha) {
+  const base = serie.find((row) => row.fecha === ALQUILER.inicio)?.valor;
+  const ultimo = serie.filter((row) => row.fecha <= fecha)
+    .reduce((a, b) => (!a || b.fecha > a.fecha ? b : a), null);
+  if (!base || !ultimo) return null;
+  return { monto: Math.round(ALQUILER.base * ultimo.valor / base), oficial: ultimo.fecha === fecha, al: ultimo.fecha };
+}
+
+// `fijoEn(fecha)` devuelve el alquiler cargado para esa fecha (o null).
+// `serie` null = sin datos; `vivo` false = no se puede afirmar qué está cargado.
+function alquilerEstado(hoy, serie, fijoEn, vivo) {
+  const { anterior, proximo } = alquilerFechas(hoy);
+  let objetivo = proximo;
+  let vencido = false;
+  if (anterior !== ALQUILER.inicio && serie && vivo) {
+    const previo = alquilerMonto(serie, anterior);
+    const cargado = fijoEn(hoy);
+    if (previo?.oficial && cargado !== null && Math.abs(cargado - previo.monto) > 1) {
+      objetivo = anterior;
+      vencido = true;
+    }
+  }
+  let calculo = serie ? alquilerMonto(serie, objetivo) : null;
+  const paraObjetivo = vivo ? fijoEn(objetivo) : null;
+  const aplicado = !vencido && !!calculo?.oficial && paraObjetivo !== null
+    && Math.abs(paraObjetivo - calculo.monto) <= 1;
+  if (aplicado) {
+    objetivo = alquilerFechas(objetivo).proximo;
+    calculo = null;
+  }
+  const dias = Math.round((Date.parse(objetivo) - Date.parse(hoy)) / 86400000);
+  return {
+    objetivo, vencido, dias, calculo,
+    actual: vivo ? fijoEn(hoy) : null,
+    destacado: !aplicado && (vencido || dias <= 45),
+  };
+}
+
+function alquilerFijo(fecha) {
+  return fijosVigentes(DATA.fijos, fecha)
+    .find((row) => row.subcategoria === 'Alquiler' || /alquiler/i.test(row.nombre)) || null;
+}
+
+async function cargarIcl() {
+  iclEstado = 'cargando';
+  try {
+    const response = await fetch(ALQUILER.api + ALQUILER.inicio, { signal: AbortSignal.timeout(6000) });
+    const rows = (await response.json())?.results?.[0]?.detalle;
+    if (!response.ok || !Array.isArray(rows) || !rows.length) throw new Error('ICL sin datos');
+    iclCache = rows;
+    iclEstado = 'ok';
+  } catch {
+    iclEstado = 'error';
+  }
+  renderAlquilerAviso();
+}
+
+function reintentarIcl() {
+  iclEstado = 'sin-pedir';
+  renderAlquilerAviso();
+}
+
+function renderAlquilerAviso() {
+  const box = document.getElementById('alquiler-aviso');
+  if (!box) return;
+  box.hidden = !(currentView === 'gastos' || currentView === 'fijos');
+  if (box.hidden) return;
+  if (iclEstado === 'sin-pedir') cargarIcl();
+  const estado = alquilerEstado(todayLocalISO(), iclCache, (fecha) => {
+    const row = alquilerFijo(fecha);
+    return row ? Number(row.monto_estimado) : null;
+  }, liveMode);
+  const fecha = estado.objetivo.split('-').reverse().join('/');
+  const corto = (iso) => iso.split('-').reverse().slice(0, 2).join('/');
+  const { calculo } = estado;
+  let titulo = `Alquiler: próximo ajuste el ${fecha}`;
+  if (estado.destacado) titulo = estado.vencido ? `Falta actualizar el alquiler (rige desde el ${fecha})` : `El alquiler cambia el ${fecha} (en ${estado.dias} días)`;
+  let detalle = '';
+  if (calculo) {
+    const antes = estado.actual !== null ? `${fmtARS(estado.actual)} → ` : '';
+    detalle = calculo.oficial
+      ? `${antes}<strong>${fmtARS(calculo.monto)}</strong> · oficial (ICL del BCRA)`
+      : `${antes}<strong>${fmtARS(calculo.monto)}</strong> · parcial con ICL al ${corto(calculo.al)}, todavía va a subir`;
+  } else if (iclEstado === 'error') {
+    detalle = 'No pudimos consultar el ICL del Banco Central.';
+  } else if (iclEstado === 'cargando') {
+    detalle = 'Consultando el ICL…';
+  }
+  const actualizar = liveMode && calculo?.oficial && estado.destacado
+    ? `<button type="button" class="fijos-secondary" data-write-action onclick="actualizarAlquiler('${estado.objetivo}', ${calculo.monto})" ${writePending || reloadPending || reloadFailed ? 'disabled' : ''}>Actualizar alquiler</button>` : '';
+  const reintentar = iclEstado === 'error' ? '<button type="button" class="fijos-secondary" onclick="reintentarIcl()">Reintentar</button>' : '';
+  box.classList.toggle('destacado', estado.destacado);
+  box.innerHTML = `<div><p class="alquiler-titulo">🔑 ${titulo}</p>${detalle ? `<p class="alquiler-detalle">${detalle}</p>` : ''}</div>
+    <div class="alquiler-acciones">${actualizar}${reintentar}<a class="fijos-secondary" href="${ALQUILER.link}" target="_blank" rel="noopener">Ver en arquiler ↗</a></div>`;
+}
+
+// Abre el formulario de siempre precargado: nada se guarda sin revisar y confirmar.
+async function actualizarAlquiler(desde, monto) {
+  const row = alquilerFijo(desde);
+  if (!row) return;
+  await openForm('fixed-edit', row.id);
+  const montoInput = document.getElementById('field-monto_estimado');
+  const fechaInput = document.getElementById('field-vigente_desde');
+  if (!montoInput || !fechaInput) return;
+  montoInput.value = String(monto);
+  fechaInput.value = desde;
 }
 
 loadAll().then(consumeAccionDeepLink);
