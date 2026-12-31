@@ -86,6 +86,7 @@ function sum(rows, field) { return rows.reduce((acc, r) => acc + (parseFloat(r[f
 // ReferenceError real se traga el try/catch de loadAll() y el test lee un
 // falso "quedó en snapshot" en vez de ver la causa.
 const api = runInNewContext(`${prelude}
+${slice('const fmtPesos = ', 'const fmtPct = ')}
 ${slice('const MESES_LARGO = ', 'const MESES_CORTO = ')}
 ${slice('const INVENTARIO_ESTADOS = ', 'const grupoIcon = ')}
 ${slice('const capitalize = ', 'const fmtARS = ')}
