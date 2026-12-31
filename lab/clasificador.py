@@ -47,7 +47,7 @@ _DEBILES = {
         carrefour coto gallega campo+grande zahatar zaatar alcaparra hoja+de+parra agua
         crema+de+leche""",
     "Mascotas": "gato perro",
-    "Comer afuera": "birra bar almuerzo cena empanada cafe cerveza torta panaderia factura gatorade kiosco kiosko fernet",
+    "Comer afuera": "birra bar desayuno merienda brunch almuerzo cena empanada cafe cerveza torta panaderia factura gatorade kiosco kiosko fernet",
     "Casa": "flor flores lena gas aire caneria jabon detergente lavandina limpieza decoracion adorno cubrecama",
     "Salud y cuidado": "crema consulta perfume peluqueria",
     "Personal": """ropa zapatilla zapa remera pantalon borcego cargador curso libro gimnasio
