@@ -28,6 +28,8 @@ from wsgiref.simple_server import make_server
 
 import clasificador
 import db
+import dolar
+import pagos
 import recetas
 import validaciones
 import supermercado
@@ -237,6 +239,8 @@ def _public_carryover(row):
         "id": row["id"], "fecha": row["fecha"], "deudor": row["deudor"],
         "acreedor": row["acreedor"], "monto": float(_stored_money(row["monto"])),
         "nota": row["nota"], "saldado": row["saldado"],
+        "moneda": row["moneda"], "monto_usd": row["monto_usd"], "tipo": row["tipo"],
+        "aplica_a": row["aplica_a"], "pago_id": row["pago_id"],
     }
 
 
@@ -360,6 +364,8 @@ class _App:
         ("POST", re.compile(r"^/api/expenses/saldar-todas$"), "saldar_todas_expenses"),
         ("POST", re.compile(r"^/api/expenses/grupo-sugerido$"), "suggest_group"),
         ("POST", re.compile(r"^/api/debts$"), "create_debt"),
+        ("POST", re.compile(r"^/api/debts/pagos$"), "create_debt_payment"),
+        ("DELETE", re.compile(r"^/api/debts/pagos/(?P<pago_id>[0-9a-f-]{36})$"), "delete_debt_payment"),
         ("POST", re.compile(r"^/api/debts/(?P<id>\d+)/saldar$"), "settle_debt"),
         ("DELETE", re.compile(r"^/api/debts/(?P<id>\d+)$"), "delete_debt"),
         ("GET", re.compile(r"^/api/income$"), "list_income"),
@@ -786,15 +792,77 @@ class _App:
 
     # --- deudas anotadas a mano -------------------------------------------
 
+    @staticmethod
+    def _is_debt_date(value):
+        # Un día de margen: el servidor corre en UTC. Una fecha futura no se
+        # vería en la deuda del mes hasta ese día.
+        return _is_iso_date(value) and value <= (date.today() + timedelta(days=1)).isoformat()
+
+    def create_debt_payment(self, ctx, conn, start_response):
+        """Pago parcial. `simular` devuelve el resultado exacto sin guardar; al
+        confirmar, `esperado` repite lo que se mostró (409 si cambió)."""
+        data, err = self._parse_json(ctx, start_response)
+        if err is not None:
+            return err
+        requeridos = {"pago_id", "mes", "fecha", "pagador", "moneda", "monto", "aplica_a", "simular"}
+        if set(data) - {"esperado"} != requeridos:
+            return self._error(start_response, 400, "se requieren pago_id, mes, fecha, pagador, moneda, monto, aplica_a y simular.")
+        if not isinstance(data["pago_id"], str) or not re.fullmatch(r"[0-9a-f-]{36}", data["pago_id"]):
+            return self._error(start_response, 400, "pago_id inválido.")
+        if not self._is_debt_date(data["fecha"]):
+            return self._error(start_response, 400, "fecha debe ser 'YYYY-MM-DD' válida y no futura.")
+        if not isinstance(data["mes"], str) or not _is_iso_date(data["mes"] + "-01") or data["mes"] < data["fecha"][:7]:
+            return self._error(start_response, 400, "mes debe ser 'YYYY-MM' y no anterior a la fecha.")
+        if data["pagador"] not in ("JD", "Pinki") or data["moneda"] not in ("ARS", "USD"):
+            return self._error(start_response, 400, "pagador o moneda inválidos.")
+        if not _valid_money(data["monto"]) or data["moneda"] == "USD" and data["monto"] > 100_000_000:
+            return self._error(start_response, 400, "monto fuera de rango o con más de dos decimales.")
+        aplica_a = data["aplica_a"]
+        if aplica_a is not None and (isinstance(aplica_a, bool) or not isinstance(aplica_a, int) or not 1 <= aplica_a <= MAX_SQLITE_ID):
+            return self._error(start_response, 400, "aplica_a inválido.")
+        esperado = data.get("esperado")
+        numero = lambda v: isinstance(v, (int, float)) and not isinstance(v, bool)
+        if not isinstance(data["simular"], bool) or not data["simular"] and esperado is None:
+            return self._error(start_response, 400, "para confirmar se requiere esperado.")
+        if esperado is not None and not (
+            isinstance(esperado, dict) and set(esperado) == {"antes", "dolar"} and numero(esperado["antes"])
+            and (esperado["dolar"] is None or numero(esperado["dolar"]))
+        ):
+            return self._error(start_response, 400, "esperado inválido.")
+        # Sólo al revisar se consulta la red: al confirmar rige el dólar mostrado.
+        if data["simular"] and (data["moneda"] == "USD" or self._hay_deuda_usd(conn)):
+            dolar.actualizar(conn)
+        try:
+            resultado = pagos.registrar_pago(conn, data, SERVER_ACTOR, simular=data["simular"])
+        except pagos.PagoConflict as exc:
+            return self._error(start_response, 409, str(exc))
+        except ValueError as exc:
+            return self._error(start_response, 400, str(exc))
+        return self._json(start_response, 200, {"payment": resultado})
+
+    @staticmethod
+    def _hay_deuda_usd(conn):
+        return conn.execute("SELECT 1 FROM deuda_arrastres WHERE saldado IS NULL AND moneda = 'USD' LIMIT 1").fetchone() is not None
+
+    def delete_debt_payment(self, ctx, conn, start_response):
+        pago_id = ctx.path_params["pago_id"]
+        try:
+            existia = pagos.eliminar_pago(conn, pago_id, SERVER_ACTOR)
+        except ValueError as exc:
+            return self._error(start_response, 409, str(exc))
+        if not existia:
+            return self._error(start_response, 404, "no existe ese pago.")
+        return self._json(start_response, 200, {"deleted": True, "pago_id": pago_id})
+
     def create_debt(self, ctx, conn, start_response):
         data, err = self._parse_json(ctx, start_response)
         if err is not None:
             return err
-        if set(data) != {"fecha", "deudor", "monto", "nota"}:
+        if set(data) - {"moneda"} != {"fecha", "deudor", "monto", "nota"}:
             return self._error(start_response, 400, "se requieren fecha, deudor, monto y nota.")
-        # Un día de margen: el servidor corre en UTC. Una deuda futura no se
-        # vería en la deuda del mes hasta esa fecha.
-        if not _is_iso_date(data["fecha"]) or data["fecha"] > (date.today() + timedelta(days=1)).isoformat():
+        if data.get("moneda", "ARS") not in ("ARS", "USD"):
+            return self._error(start_response, 400, "moneda debe ser 'ARS' o 'USD'.")
+        if not self._is_debt_date(data["fecha"]):
             return self._error(start_response, 400, "fecha debe ser 'YYYY-MM-DD' válida y no futura.")
         if data["deudor"] not in ("JD", "Pinki"):
             return self._error(start_response, 400, "deudor debe ser 'JD' o 'Pinki'.")
@@ -803,6 +871,12 @@ class _App:
         nota = data["nota"]
         if not isinstance(nota, str) or not nota.strip() or len(nota) > 200:
             return self._error(start_response, 400, "nota obligatoria, hasta 200 caracteres.")
+        if data.get("moneda") == "USD":
+            cotizacion = dolar.actualizar(conn)
+            if cotizacion is None:
+                return self._error(start_response, 503, "no se pudo consultar el dólar; probá en unos minutos.")
+            if data["monto"] * cotizacion["venta"] > MAX_MONEY:
+                return self._error(start_response, 400, "monto fuera de rango.")
         deuda = db.crear_deuda(conn, {**data, "nota": nota.strip()}, SERVER_ACTOR)
         return self._json(start_response, 201, {"debt": _public_carryover(deuda)})
 
@@ -1393,7 +1467,8 @@ class _App:
             return self._error(start_response, 400, "month debe ser 'YYYY-MM' válido.")
 
         if month is not None:
-            return self._json(start_response, 200, self._build_month_summary(conn, month))
+            cotizacion = dolar.actualizar(conn) if self._hay_deuda_usd(conn) else None
+            return self._json(start_response, 200, {**self._build_month_summary(conn, month), "dollar": cotizacion})
 
         meses = self._meses_presentes(conn)
         resumenes = [self._build_month_summary(conn, mes) for mes in meses]

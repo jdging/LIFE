@@ -146,6 +146,8 @@ const PROXY_ROUTES = [
   { pattern: /^\/api\/expenses\/grupo-sugerido$/, methods: ['POST'], query: {} },
   { pattern: /^\/api\/debts$/, methods: ['POST'], query: {} },
   { pattern: /^\/api\/debts\/[1-9]\d*$/, methods: ['DELETE'], query: {} },
+  { pattern: /^\/api\/debts\/pagos$/, methods: ['POST'], query: {} },
+  { pattern: /^\/api\/debts\/pagos\/[0-9a-f-]{36}$/, methods: ['DELETE'], query: {} },
   { pattern: /^\/api\/debts\/[1-9]\d*\/saldar$/, methods: ['POST'], query: {} },
   { pattern: /^\/api\/income$/, methods: ['GET', 'POST'], query: {} },
   { pattern: /^\/api\/income\/[1-9]\d*$/, methods: ['PATCH', 'DELETE'], query: {} },

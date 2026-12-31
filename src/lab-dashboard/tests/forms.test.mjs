@@ -316,6 +316,10 @@ for (const [campo, valor] of [['monto', '0'], ['nota', ' '], ['fecha', '2999-01-
 }
 assert.match(api.describeForm('debt', null, collectedDebt.payload), /Pinki le debe a JD.*270.*no cuenta como gasto/);
 assert.deepEqual(Array.from(api.routeForForm('debt', null)), ['POST', '/api/debts']);
+assert.equal(api.collectForm('debt', null, { ...debtValues, moneda: 'USD' }).payload.moneda, 'USD');
+assert.equal(JSON.stringify(api.collectForm('debt-pago-delete', { id: 1 }, {})), '{"payload":null,"errors":{}}', 'Deshacer no pide campos');
+assert.equal(JSON.stringify(api.collectForm('debt-pago', null, { fecha: '2020-01-02', pagador: 'Pinki', moneda: 'ARS', monto: '1000,50', aplica_a: '7' }).payload),
+  '{"fecha":"2020-01-02","pagador":"Pinki","moneda":"ARS","monto":1000.5,"aplica_a":7}');
 assert.deepEqual(Array.from(api.routeForForm('debt-saldar', { id: 4 })), ['POST', '/api/debts/4/saldar']);
 assert.deepEqual(Array.from(api.routeForForm('debt-delete', { id: 4 })), ['DELETE', '/api/debts/4']);
 
@@ -670,12 +674,9 @@ function fmtPesos(value) { return '$ ' + Math.round(value); }
 ] } });
 deudaDetailApi.renderDeudaDetail();
 const deudaDetailHtml = deudaDetailElements.get('deuda-detail-inner').innerHTML;
-const theadCols = (deudaDetailHtml.match(/<thead>[\s\S]*?<\/thead>/)[0].match(/<th[\s>]/g) || []).length;
-const tfootBlock = deudaDetailHtml.match(/<tfoot>[\s\S]*?<\/tfoot>/)[0];
-const tfootColspan = Number(tfootBlock.match(/colspan="(\d+)"/)[1]);
-const tfootCellCount = (tfootBlock.match(/<td/g) || []).length;
-assert.equal(tfootColspan + (tfootCellCount - 1), theadCols,
-  'El tfoot de detalle de deuda debe cubrir la misma cantidad de columnas que el thead');
+assert.doesNotMatch(deudaDetailHtml, /<table/, 'En el celular es una lista, no una tabla de 8 columnas');
+assert.match(deudaDetailHtml, /Pinki debe \$ 500/);
+assert.match(deudaDetailHtml, /Registrar un pago/);
 
 const fixedControls = new Map([
   ['field-responsable', { value: 'Común' }],

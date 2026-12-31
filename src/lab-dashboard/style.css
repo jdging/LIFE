@@ -688,6 +688,17 @@ button.card:active {
 .deuda-fila.deuda-total { border-top: 0; font-size: 16px; }
 .deuda-fila.deuda-sub { border-top: 0; padding: 2px 0 2px 14px; font-size: 13px; }
 .deuda-fila.deuda-sub > span:last-child { font-weight: 400; }
+.deuda-titulo { margin: 18px 0 4px; font-size: 14px; }
+.deuda-lista { list-style: none; margin: 0; padding: 0; max-width: 720px; }
+.deuda-item { padding: 8px 0 10px; border-top: 1px solid var(--line); font-size: 14px; }
+.deuda-item .deuda-fila { border-top: 0; padding: 0; }
+.deuda-item .deuda-fila > span:first-child { min-width: 0; overflow-wrap: anywhere; }
+.deuda-item .deuda-fila > span:last-child { text-align: right; max-width: 60%; }
+.deuda-nota { color: var(--ink-soft); font-size: 12.5px; margin-top: 2px; }
+.deuda-pago { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: 6px; }
+.deuda-botones { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
+.deuda-item .table-action { min-height: 44px; margin-left: 0; }
+#form-confirm { white-space: pre-line; }
 .deuda-desglose .fijos-secondary { min-height: 44px; margin: 6px 0; }
 
 /* ---- En qué se fue ---- */

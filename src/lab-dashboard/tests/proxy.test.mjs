@@ -155,6 +155,8 @@ test('every contracted method forwards the exact path and query to the configure
     ['POST', '/api/expenses/grupo-sugerido', '{"descripcion":"Sushi"}'],
     ['POST', '/api/debts', '{}'],
     ['DELETE', '/api/debts/1'],
+    ['POST', '/api/debts/pagos', '{}'],
+    ['DELETE', '/api/debts/pagos/123e4567-e89b-42d3-a456-426614174000'],
     ['POST', '/api/debts/1/saldar'],
     ['POST', '/api/expenses/saldar-todas'],
     ['POST', '/api/expenses/saldar-todas?hasta_mes=2026-12'],

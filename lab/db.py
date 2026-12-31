@@ -69,6 +69,7 @@ from pathlib import Path
 from typing import Optional
 
 import clasificador
+import dolar
 from validaciones import (
     _es_fecha_iso,
     _es_numero,
@@ -339,6 +340,13 @@ CREATE TABLE IF NOT EXISTS deuda_arrastres (
     created_at TEXT NOT NULL
 );
 
+-- Última cotización conocida del dólar oficial venta (ver dolar.py).
+CREATE TABLE IF NOT EXISTS cotizacion_dolar (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    venta REAL NOT NULL CHECK (venta > 0),
+    obtenida_en TEXT NOT NULL
+);
+
 -- Grupo elegido a mano para un gasto (gasto raíz: vale para todas sus cuotas).
 -- Sin fila = automático, ver clasificador.py. No toca gastos.categoria.
 CREATE TABLE IF NOT EXISTS grupo_manual (
@@ -564,6 +572,23 @@ def init_db(conn: sqlite3.Connection) -> None:
     _migrar_estado_conversacional(conn)
     _migrar_columnas_tarjeta_vencimientos(conn)
     _migrar_arranque_pagos_ambos(conn)
+    _migrar_columnas_deuda_arrastres(conn)
+
+
+def _migrar_columnas_deuda_arrastres(conn: sqlite3.Connection) -> None:
+    """Deudas en US$ y pagos parciales (2026-12-31). `monto` sigue siempre en
+    pesos: con el código anterior las filas se leen igual, sin flotar."""
+    existentes = _column_names(conn, "deuda_arrastres")
+    for columna, definicion in (
+        ("moneda", "TEXT NOT NULL DEFAULT 'ARS'"),
+        ("monto_usd", "REAL"),
+        ("tipo", "TEXT NOT NULL DEFAULT 'deuda'"),  # 'deuda' | 'pago' (ver pagos.py)
+        ("aplica_a", "INTEGER"),
+        ("pago_id", "TEXT"),
+    ):
+        if columna not in existentes:
+            conn.execute(f"ALTER TABLE deuda_arrastres ADD COLUMN {columna} {definicion}")
+    conn.commit()
 
 
 def _migrar_arranque_pagos_ambos(conn: sqlite3.Connection) -> None:
@@ -1230,14 +1255,22 @@ def _auditar(conn, tabla, fila_id, accion, actor, antes, despues) -> None:
 
 
 def crear_deuda(conn: sqlite3.Connection, deuda: dict, actor: str) -> dict:
-    """Anota una deuda entre JD y Pinki. Suma a la deuda neta, nunca a gastos."""
+    """Anota una deuda entre JD y Pinki. Suma a la deuda neta, nunca a gastos.
+    En US$ (`moneda='USD'`) `monto` son dólares: la deuda flota con el oficial."""
     acreedor = {"JD": "Pinki", "Pinki": "JD"}[deuda["deudor"]]
+    moneda = deuda.get("moneda", "ARS")
     conn.execute("BEGIN IMMEDIATE")
     try:
+        pesos, usd = float(deuda["monto"]), None
+        if moneda == "USD":
+            cotizacion = dolar.guardado(conn)
+            if cotizacion is None:
+                raise ValueError("Todavía no hay cotización del dólar.")
+            usd, pesos = pesos, round(pesos * cotizacion["venta"], 2)
         cursor = conn.execute(
-            "INSERT INTO deuda_arrastres (fecha, deudor, acreedor, monto, nota, saldado, created_at) "
-            "VALUES (?, ?, ?, ?, ?, NULL, ?)",
-            (deuda["fecha"], deuda["deudor"], acreedor, float(deuda["monto"]), deuda["nota"], _now()),
+            "INSERT INTO deuda_arrastres (fecha, deudor, acreedor, monto, nota, saldado, created_at, moneda, monto_usd) "
+            "VALUES (?, ?, ?, ?, ?, NULL, ?, ?, ?)",
+            (deuda["fecha"], deuda["deudor"], acreedor, pesos, deuda["nota"], _now(), moneda, usd),
         )
         nueva = dict(conn.execute("SELECT * FROM deuda_arrastres WHERE id = ?", (cursor.lastrowid,)).fetchone())
         _auditar(conn, "deuda_arrastres", nueva["id"], "crear", actor, None, nueva)
@@ -1248,9 +1281,25 @@ def crear_deuda(conn: sqlite3.Connection, deuda: dict, actor: str) -> dict:
     return nueva
 
 
+def saldar_deuda_en_tx(conn: sqlite3.Connection, deuda_id: int, actor: str) -> dict:
+    """Salda una deuda anotada junto con sus pagos parciales. Las filas en US$
+    quedan congeladas al dólar con que se saldaron. Sin abrir transacción."""
+    hoy, resultado = date.today().isoformat(), None
+    for antes in get_arrastres_pendientes(conn):
+        if deuda_id not in (antes["id"], antes["aplica_a"]):
+            continue
+        despues = {**antes, "saldado": hoy}
+        conn.execute("UPDATE deuda_arrastres SET saldado = ?, monto = ? WHERE id = ?", (hoy, antes["monto"], antes["id"]))
+        _auditar(conn, "deuda_arrastres", antes["id"], "saldar", actor, antes, despues)
+        if antes["id"] == deuda_id:
+            resultado = despues
+    return resultado
+
+
 def cerrar_deuda(conn: sqlite3.Connection, deuda_id: int, actor: str, *, borrar: bool) -> Optional[dict]:
     """Salda (`borrar=False`) o elimina una deuda pendiente. El borrado deja la
-    fila completa en `auditoria`. None si no existe; ValueError si ya se saldó."""
+    fila completa en `auditoria`. None si no existe; ValueError si ya se saldó,
+    si es un pago o si se quiere borrar una deuda que ya tiene pagos."""
     conn.execute("BEGIN IMMEDIATE")
     try:
         fila = conn.execute("SELECT * FROM deuda_arrastres WHERE id = ?", (deuda_id,)).fetchone()
@@ -1260,14 +1309,16 @@ def cerrar_deuda(conn: sqlite3.Connection, deuda_id: int, actor: str, *, borrar:
         antes = dict(fila)
         if antes["saldado"] is not None:
             raise ValueError("Esa deuda ya está saldada.")
+        if antes["tipo"] != "deuda":
+            raise ValueError("Eso es un pago, no una deuda.")
         if borrar:
+            if conn.execute("SELECT 1 FROM deuda_arrastres WHERE aplica_a = ?", (deuda_id,)).fetchone():
+                raise ValueError("Esa deuda ya tiene pagos. Eliminá primero los pagos.")
             conn.execute("DELETE FROM deuda_arrastres WHERE id = ?", (deuda_id,))
             _auditar(conn, "deuda_arrastres", deuda_id, "baja", actor, antes, None)
             resultado = antes
         else:
-            resultado = {**antes, "saldado": date.today().isoformat()}
-            conn.execute("UPDATE deuda_arrastres SET saldado = ? WHERE id = ?", (resultado["saldado"], deuda_id))
-            _auditar(conn, "deuda_arrastres", deuda_id, "saldar", actor, antes, resultado)
+            resultado = saldar_deuda_en_tx(conn, deuda_id, actor)
     except Exception:
         conn.rollback()
         raise
@@ -1846,6 +1897,14 @@ def reabrir_arranque(
             cursor = conn.execute(
                 "UPDATE deuda_arrastres SET saldado = NULL WHERE id = ? AND saldado = ?", (arrastre_id, fecha)
             )
+            # Ya se transfirió: lo que era US$ queda en los pesos de ese cierre. Si
+            # volviera a flotar, una suba del dólar se cobraría sobre algo pagado.
+            if cursor.rowcount and transferencia_hecha:
+                conn.execute(
+                    "UPDATE deuda_arrastres SET moneda = 'ARS', monto_usd = NULL, "
+                    "nota = nota || ' (pasada a pesos al reabrir ' || ? || ')' WHERE id = ? AND moneda = 'USD'",
+                    (mes, arrastre_id),
+                )
             if cursor.rowcount:
                 conn.execute(
                     "INSERT INTO auditoria (tabla, fila_id, accion, actor, antes_json, despues_json, creado_en) "
@@ -1944,8 +2003,8 @@ def _saldar_deudas_en_tx(
         )
     for previo in arrastres:
         cursor = conn.execute(
-            "UPDATE deuda_arrastres SET saldado = ? WHERE id = ? AND saldado IS NULL",
-            (hoy, previo["id"]),
+            "UPDATE deuda_arrastres SET saldado = ?, monto = ? WHERE id = ? AND saldado IS NULL",
+            (hoy, previo["monto"], previo["id"]),
         )
         if cursor.rowcount != 1:
             raise ValueError("Las deudas pendientes cambiaron por otra operación concurrente.")
@@ -3828,18 +3887,25 @@ def calcular_estado_saldado_mes(conn: sqlite3.Connection, mes: str) -> str:
 
 
 def get_arrastres_pendientes(conn: sqlite3.Connection, hasta_mes: Optional[str] = None) -> list:
-    """Saldos de deuda arrastrados (`deuda_arrastres`) sin saldar, opcionalmente
-    con `fecha <= último día de hasta_mes` (mismo corte que la deuda)."""
+    """Deudas anotadas y pagos sin saldar (`deuda_arrastres`), opcionalmente con
+    `fecha <= último día de hasta_mes` (mismo corte que la deuda). Un pago sigue
+    a su deuda y uno a cuenta entra siempre: es plata que ya se entregó, así un
+    cierre atrasado no la vuelve a pedir. `monto` de las filas en US$ se valúa
+    con el último dólar conocido."""
+    consulta, parametros = (
+        "SELECT a.* FROM deuda_arrastres a LEFT JOIN deuda_arrastres d ON d.id = a.aplica_a WHERE a.saldado IS NULL"
+    ), ()
     if hasta_mes is not None:
-        rows = conn.execute(
-            "SELECT * FROM deuda_arrastres WHERE saldado IS NULL AND fecha <= ? ORDER BY fecha, id",
-            (_ultimo_dia_mes(hasta_mes),),
-        ).fetchall()
-    else:
-        rows = conn.execute(
-            "SELECT * FROM deuda_arrastres WHERE saldado IS NULL ORDER BY fecha, id"
-        ).fetchall()
-    return [dict(row) for row in rows]
+        fin = _ultimo_dia_mes(hasta_mes)
+        consulta += " AND CASE WHEN a.tipo = 'pago' THEN d.id IS NULL OR d.fecha <= ? ELSE a.fecha <= ? END"
+        parametros = (fin, fin)
+    filas = [dict(row) for row in conn.execute(consulta + " ORDER BY a.fecha, a.id", parametros)]
+    cotizacion = dolar.guardado(conn) if any(f["moneda"] == "USD" for f in filas) else None
+    if cotizacion:
+        for fila in filas:
+            if fila["moneda"] == "USD":
+                fila["monto"] = max(0.01, round(fila["monto_usd"] * cotizacion["venta"], 2))
+    return filas
 
 
 def _ultimo_dia_mes(mes: str) -> str:

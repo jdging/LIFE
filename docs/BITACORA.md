@@ -1,5 +1,14 @@
 # Bitácora del Proyecto
 
+### [2026-12-31] - Pagos parciales y deudas en dólares
+**Pedido de Juan:** poder saldar una parte de la deuda ingresando un monto y anotar deudas en dólares que sigan al dólar.
+- Un pago es un contra-asiento en `deuda_arrastres` (`tipo='pago'`, `lab/pagos.py`): neto, cierre y reapertura lo cuentan sin casos especiales.
+- Un pago en pesos a una deuda en US$ descuenta dólares al valor del día: lo ya pagado no se encarece. A cuenta de todo cubre primero los pesos y después los dólares, de la deuda más vieja a la más nueva.
+- Dólar oficial venta guardado en el servidor (`lab/dolar.py`, vigencia una hora); sin red sigue con el último y la pantalla avisa si tiene más de un día.
+- Revisar simula en el servidor; al confirmar se exige la misma deuda y el mismo dólar (409 si cambiaron). `pago_id` evita duplicados.
+- Al reabrir un cierre ya transferido, lo que era US$ queda en pesos.
+- El detalle de deuda pasó de tabla a lista. Los fijos siguen saldándose al cerrar su mes.
+
 ### [2026-12-31] - Las salidas nuevas vienen mitad y mitad
 **Pedido de Juan:** "las salidas son mitad mitad", con posibilidad de cambiarlo. Al cargar un gasto cuyo grupo es Comer afuera o Salidas y viajes, el reparto queda en 50/50 en vez de por sueldos. Sólo en el alta web; si se toca el reparto a mano, no se vuelve a cambiar. No modifica gastos existentes ni Telegram.
 

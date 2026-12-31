@@ -392,7 +392,7 @@ function adaptSummary(row) {
     proporcion_jd: jd, proporcion_pinki: pinki,
     debt_month: debtMonth, debt_pending_through_month: debtPending,
     debt_status: row.debt_status,
-    debt_carryovers: adaptCarryovers(row.debt_carryovers_pending),
+    debt_carryovers: adaptCarryovers(row.debt_carryovers_pending), dollar: row.dollar || null,
   };
 }
 
@@ -407,8 +407,16 @@ function adaptCarryovers(value) {
         row.monto <= 0 || !validDate(row.fecha)) {
       throw new Error('La deuda arrastrada no es verificable.');
     }
-    return { id: row.id, fecha: row.fecha, deudor: row.deudor, acreedor: row.acreedor, monto: row.monto, nota: row.nota || '' };
+    return { id: row.id, fecha: row.fecha, deudor: row.deudor, acreedor: row.acreedor, monto: row.monto, nota: row.nota || '',
+      usd: row.moneda === 'USD' ? Number(row.monto_usd) : null, tipo: row.tipo || 'deuda',
+      aplica_a: row.aplica_a ?? null, pago_id: row.pago_id || null };
   });
+}
+// Lo que falta de una deuda anotada, en pesos y (si es en US$) en dólares.
+function deudaQueda(deuda) {
+  const pagos = (DATA.arrastres || []).filter((a) => a.tipo === 'pago' && a.aplica_a === deuda.id);
+  const falta = (campo) => deuda[campo] - pagos.reduce((acc, pago) => acc + pago[campo], 0);
+  return { pagos, pesos: falta('monto'), usd: deuda.usd === null ? null : falta('usd') };
 }
 
 function adaptCurrentDebt(value) {
@@ -474,7 +482,7 @@ async function loadLive() {
     tarjetaVencimientos: requireList(tarjetaVencimientos, 'vencimientos'),
   };
   Object.assign(DATA, next, {
-    loadErrors: {}, deudaPendiente: current.debt_pending_through_month, arrastres: current.debt_carryovers,
+    loadErrors: {}, deudaPendiente: current.debt_pending_through_month, arrastres: current.debt_carryovers, dolar: current.dollar,
     fijosAbiertos,
   });
   liveMode = true;
@@ -1432,7 +1440,7 @@ function formMarkup(kind, row, categoriesCatalog) {
     const arrastres = DATA.arrastres || [];
     if (!rows.length && !arrastres.length) return '<p>No hay deudas pendientes para saldar.</p>';
     const total = sum(rows, 'monto');
-    const extra = arrastres.length ? ` y ${arrastres.length} deuda${arrastres.length === 1 ? '' : 's'} arrastrada${arrastres.length === 1 ? '' : 's'} (${fmtARSExact(sum(arrastres, 'monto'))})` : '';
+    const extra = arrastres.length ? `, y las deudas anotadas con sus pagos` : '';
     return `<p>Se van a marcar como saldados ${rows.length} gasto${rows.length === 1 ? '' : 's'} pendiente${rows.length === 1 ? '' : 's'}, por un total de ${fmtARSExact(total)}${extra}. No incluye los fijos del Arranque: esos se saldan al cerrar su mes. No se puede deshacer desde el dashboard.</p>`;
   }
   if (kind === 'income-delete') return `<p>Se dará de baja el ingreso de ${escapeHtml(row.persona)}: ${escapeHtml(row.descripcion_original || row.categoria)} · ${escapeHtml(row.fecha)} · ${fmtARSExact(row.monto)}.${row.categoria === 'Salario' ? ' Es un ingreso de Salario: esta baja puede cambiar la proporción del mes y las deudas.' : ''}</p>`;
@@ -1466,14 +1474,26 @@ function formMarkup(kind, row, categoriesCatalog) {
       ${formSelect('estado', 'Estado', INVENTARIO_ESTADOS, row?.estado || 'Activo')}
       ${formField('notas', 'Notas', row?.notas || '')}`;
   }
+  if (kind === 'debt-pago-delete') return `<p>${escapeHtml(row.nota)} · ${escapeHtml(row.fecha)}.</p>
+    <p>Se borra el pago completo y la deuda vuelve a subir. Usalo si lo cargaste mal.</p>`;
+  if (kind === 'debt-pago') {
+    const deudas = (DATA.arrastres || []).filter((a) => a.tipo === 'deuda');
+    return `${formField('monto', '¿Cuánto pagó?', '', 'text', 'required inputmode="decimal"')}
+      ${formSelect('moneda', 'Moneda', [{ value: 'ARS', label: 'Pesos' }, { value: 'USD', label: 'Dólares' }], 'ARS')}
+      ${formSelect('pagador', '¿Quién pagó?', [P2, P1], row?.deudor || DATA.deudaPendiente?.deudor || P2)}
+      ${formSelect('aplica_a', '¿Qué está pagando?', [{ value: '', label: 'A cuenta de todo' },
+        ...deudas.map((a) => ({ value: String(a.id), label: `${a.nota || 'Deuda anotada'} (${a.usd === null ? fmtPesos(deudaQueda(a).pesos) : fmtUSD(deudaQueda(a).usd)})` }))], row ? String(row.id) : '')}
+      ${formField('fecha', 'Fecha', todayLocalISO(), 'date', `required max="${todayLocalISO()}"`)}`;
+  }
   if (kind === 'debt-saldar' || kind === 'debt-delete') {
-    return `<p>${escapeHtml(row.deudor)} le debe a ${escapeHtml(row.acreedor)} ${fmtARSExact(row.monto)} · ${escapeHtml(row.nota)} · ${escapeHtml(row.fecha)}.</p>
+    return `<p>${escapeHtml(row.deudor)} le debe a ${escapeHtml(row.acreedor)} ${deudaQuedaTexto(row)} · ${escapeHtml(row.nota)} · ${escapeHtml(row.fecha)}.</p>
       <p>${kind === 'debt-saldar' ? 'Se marca como pagada y deja de sumar en la deuda.' : 'Se elimina como si no se hubiera anotado. Usalo sólo si fue un error.'}</p>`;
   }
   if (kind === 'debt') return `<p class="form-help">Para plata que uno puso por el otro, como la parte de una tarjeta. Suma a la deuda, no a los gastos.</p>
     ${formSelect('deudor', '¿Quién debe?', [
       { value: P2, label: `${P2} le debe a ${P1}` }, { value: P1, label: `${P1} le debe a ${P2}` }], P2)}
-    ${formField('monto', 'Monto (ARS)', '', 'text', 'required inputmode="decimal"')}
+    ${formField('monto', 'Monto', '', 'text', 'required inputmode="decimal"')}
+    ${formSelect('moneda', 'Moneda', [{ value: 'ARS', label: 'Pesos' }, { value: 'USD', label: 'Dólares: sigue al oficial' }], 'ARS')}
     ${formField('nota', '¿De qué es?', '', 'text', 'required maxlength="200" placeholder="Ej.: tarjetas de diciembre"')}
     ${formField('fecha', 'Fecha', todayLocalISO(), 'date', `required max="${todayLocalISO()}"`)}`;
   if (kind === 'expense' || kind === 'expense-edit') {
@@ -1553,10 +1573,12 @@ async function openForm(kind, id = null) {
   // conserva el returnFocus original en vez de reemplazarlo.
   const returnFocus = activeForm ? activeForm.returnFocus : document.activeElement;
   const form = activeForm = { kind, row, returnFocus, confirmed: false, payload: null };
+  // Un mismo formulario es un solo pago aunque se toque dos veces.
+  if (kind === 'debt-pago') form.pagoId = crypto.randomUUID();
   const titles = {
     expense: 'Agregar gasto', 'expense-edit': 'Editar gasto', 'expense-delete': 'Dar de baja una cuota', 'expense-saldar': 'Saldar gasto',
     'expense-saldar-todas': 'Saldar gastos y deudas',
-    debt: 'Anotar una deuda', 'debt-saldar': 'Marcar deuda como pagada', 'debt-delete': 'Eliminar deuda',
+    debt: 'Anotar una deuda', 'debt-pago': 'Registrar un pago', 'debt-pago-delete': 'Deshacer pago', 'debt-saldar': 'Marcar deuda como pagada', 'debt-delete': 'Eliminar deuda',
     income: 'Agregar ingreso', 'income-edit': 'Editar ingreso', 'income-delete': 'Dar de baja ingreso',
     inventory: 'Agregar bien', 'inventory-edit': 'Editar bien', 'inventory-delete': 'Dar de baja bien',
     fixed: 'Agregar fijo', 'fixed-edit': 'Crear versión de fijo', 'fixed-delete': 'Dar de baja fijo',
@@ -1838,7 +1860,7 @@ function collectForm(kind, row, values) {
     'cotizacion_usd_compra', 'precio_usd_compra', 'precio_venta_estimado_usd']) {
     if (typeof values[moneyField] === 'string') values[moneyField] = normalizeDecimalInput(values[moneyField]);
   }
-  if (kind === 'expense-saldar' || kind === 'expense-saldar-todas' || kind === 'debt-saldar' || kind === 'debt-delete') return { payload: null, errors };
+  if (kind === 'expense-saldar' || kind === 'expense-saldar-todas' || kind === 'debt-saldar' || kind === 'debt-delete' || kind === 'debt-pago-delete') return { payload: null, errors };
   // Inventario tiene su propia forma (campos y fecha opcional distintos de
   // gastos/ingresos/fijos): se resuelve aparte en vez de forzarla en la
   // lógica genérica de dateKey/moneyKey de abajo, pensada para esos tres.
@@ -1919,7 +1941,13 @@ function collectForm(kind, row, values) {
   if (kind === 'debt') {
     if (!values.nota?.trim()) errors.nota = 'Poné de qué es, así después se entiende.';
     if (!errors.fecha && values.fecha > todayLocalISO()) errors.fecha = 'La fecha no puede ser futura.';
-    return { payload: { fecha: values.fecha, deudor: values.deudor, monto: Number(values.monto), nota: (values.nota || '').trim() }, errors };
+    return { payload: { fecha: values.fecha, deudor: values.deudor, monto: Number(values.monto), nota: (values.nota || '').trim(),
+      ...(values.moneda === 'USD' ? { moneda: 'USD' } : {}) }, errors };
+  }
+  if (kind === 'debt-pago') {
+    if (!errors.fecha && values.fecha > todayLocalISO()) errors.fecha = 'La fecha no puede ser futura.';
+    return { payload: { fecha: values.fecha, pagador: values.pagador, moneda: values.moneda, monto: Number(values.monto),
+      aplica_a: values.aplica_a ? Number(values.aplica_a) : null }, errors };
   }
   if (kind === 'expense' || kind === 'expense-edit') {
     const isEdit = kind === 'expense-edit';
@@ -2033,9 +2061,38 @@ function collectForm(kind, row, values) {
 // Último grupo que el backend detectó para la descripción que se está cargando.
 let grupoSugerido = '';
 
+function deudaQuedaTexto(deuda) {
+  const { pesos, usd } = deudaQueda(deuda);
+  return usd === null ? fmtPesos(pesos) : `${fmtUSD(usd)} (hoy ${fmtPesos(pesos)})`;
+}
+// Qué va a pasar con el pago, con los números que calculó el servidor.
+function describePago(payload, vista) {
+  const { antes, despues, partes, dolar } = vista;
+  const debe = (saldo) => Math.abs(saldo) < 1 ? 'están a mano' : `${quienDebe(saldo)} ${fmtPesos(Math.abs(saldo))}`;
+  const monto = payload.moneda === 'USD' ? fmtUSD(payload.monto) : fmtPesos(payload.monto);
+  const lineas = [`${payload.pagador} paga ${monto} (${payload.fecha}).`];
+  for (const parte of partes) {
+    const deuda = (DATA.arrastres || []).find((a) => a.id === parte.aplica_a);
+    if (!deuda) continue;
+    const { pesos, usd } = deudaQueda(deuda);
+    const fmt = parte.moneda === 'USD' ? fmtUSD : fmtPesos;
+    lineas.push(`${deuda.nota || 'Deuda anotada'}: debía ${fmt(usd ?? pesos)}, paga ${fmt(parte.monto)}, queda ${fmt(Math.max(0, (usd ?? pesos) - parte.monto))}.`);
+  }
+  lineas.push(`Gastos y deudas anotadas: antes ${debe(antes)}; ahora ${debe(despues)}.`);
+  if (vista.saldado_todo) lineas.push('Con esto se marcan como saldados todos los gastos y deudas anotadas. No se puede deshacer.');
+  if (dolar && (payload.moneda === 'USD' || partes.some((parte) => parte.moneda === 'USD'))) lineas.push(dolarTexto(dolar));
+  return lineas.join('\n');
+}
+function dolarTexto(dolar) {
+  const fecha = new Date(dolar.obtenida_en);
+  const viejo = Date.now() - fecha.getTime() > 24 * 3600 * 1000;
+  return `${viejo ? '⚠️ No se pudo actualizar el dólar. ' : ''}Oficial venta ${fmtPesos(dolar.venta)}, del ${fecha.toLocaleString('es-AR', { dateStyle: 'short', timeStyle: 'short' })}`;
+}
+
 function describeForm(kind, row, payload) {
-  if (kind === 'debt') return `${payload.deudor} le debe a ${payload.deudor === P1 ? P2 : P1} ${fmtARSExact(payload.monto)}: ${payload.nota} (${payload.fecha}). Suma a la deuda pendiente; no cuenta como gasto.`;
-  if (kind === 'debt-saldar') return `Marcar como pagada la deuda de ${row.deudor} por ${fmtARSExact(row.monto)} (${row.nota}).`;
+  if (kind === 'debt') return `${payload.deudor} le debe a ${payload.deudor === P1 ? P2 : P1} ${payload.moneda === 'USD' ? fmtUSD(payload.monto) : fmtARSExact(payload.monto)}: ${payload.nota} (${payload.fecha}).${payload.moneda === 'USD' ? ' El valor en pesos sigue al dólar oficial hasta que se salde.' : ''} Suma a la deuda pendiente; no cuenta como gasto.`;
+  if (kind === 'debt-pago-delete') return `Deshacer: ${row.nota} (${row.fecha}).`;
+  if (kind === 'debt-saldar') return `Marcar como pagada la deuda de ${row.deudor}: ${deudaQuedaTexto(row)} (${row.nota}).`;
   if (kind === 'debt-delete') return `Eliminar la deuda de ${row.deudor} por ${fmtARSExact(row.monto)} (${row.nota}).`;
   const recalcula = row && row.grupo_origen !== 'manual' && payload?.descripcion_original !== (row.descripcion_original || '');
   const grupoTexto = payload?.grupo || (recalcula ? 'se recalcula al guardar' : null) || (payload?.grupo === null ? 'automático' : row?.grupo || grupoSugerido || 'automático');
@@ -2044,7 +2101,7 @@ function describeForm(kind, row, payload) {
     const rows = getDebtRows();
     const total = sum(rows, 'monto');
     const arrastres = DATA.arrastres || [];
-    const extra = arrastres.length ? `, más ${fmtARSExact(sum(arrastres, 'monto'))} de deuda arrastrada` : '';
+    const extra = arrastres.length ? ', más las deudas anotadas con sus pagos' : '';
     return `Saldar ${rows.length} gasto${rows.length === 1 ? '' : 's'} pendiente${rows.length === 1 ? '' : 's'} por un total de ${fmtARSExact(total)}${extra}. No incluye los fijos del Arranque de mes.`;
   }
   if (kind === 'expense-delete') return `Baja solo de la cuota ${cuotaLabel(row)} del gasto #${row.id}, ${fmtARSExact(row.monto)}. Otras cuotas no se borran.`;
@@ -2075,6 +2132,8 @@ function routeForForm(kind, row) {
   if (kind === 'expense-saldar') return ['POST', `/api/expenses/${encodeURIComponent(canonicalId(row.id))}/saldar`];
   if (kind === 'expense-saldar-todas') return ['POST', '/api/expenses/saldar-todas'];
   if (kind === 'debt') return ['POST', '/api/debts'];
+  if (kind === 'debt-pago') return ['POST', '/api/debts/pagos'];
+  if (kind === 'debt-pago-delete') return ['DELETE', `/api/debts/pagos/${encodeURIComponent(row.pago_id)}`];
   if (kind === 'debt-saldar') return ['POST', `/api/debts/${encodeURIComponent(canonicalId(row.id))}/saldar`];
   if (kind === 'debt-delete') return ['DELETE', `/api/debts/${encodeURIComponent(canonicalId(row.id))}`];
   if (kind === 'income') return ['POST', '/api/income'];
@@ -2090,6 +2149,8 @@ function routeForForm(kind, row) {
 function verifiedWriteEnvelope(kind, row, result) {
   try {
     if (kind === 'debt') return !!canonicalId(result?.debt?.id);
+    if (kind === 'debt-pago') return !!result?.payment?.pago_id;
+    if (kind === 'debt-pago-delete') return result?.deleted === true && result.pago_id === row.pago_id;
     if (kind === 'debt-saldar') return canonicalId(result?.debt?.id) === canonicalId(row.id) && result.debt.saldado != null;
     if (kind === 'expense-delete' || kind === 'income-delete' || kind === 'inventory-delete' || kind === 'debt-delete') {
       return result?.deleted === true && canonicalId(result.id) === canonicalId(row.id);
@@ -2217,10 +2278,28 @@ async function handleFormSubmit(event) {
       document.getElementById(`field-${Object.keys(errors)[0]}`)?.focus();
       return;
     }
+    let texto = kind === 'debt-pago' ? '' : describeForm(kind, row, payload);
+    if (kind === 'debt-pago') {
+      // El servidor calcula el resultado exacto; al confirmar se exige el mismo.
+      if (form.revisando) return;
+      form.revisando = true;
+      Object.assign(payload, { pago_id: form.pagoId, mes: thisMonth() });
+      try {
+        const { result } = await writeForm(kind, row, { ...payload, simular: true });
+        if (activeForm !== form) return;
+        const vista = result.payment;
+        if (vista.repetido) throw new Error('Ese pago ya había quedado guardado. Recargá la página para verlo.');
+        texto = describePago(payload, vista);
+        Object.assign(payload, { simular: false, esperado: { antes: vista.antes, dolar: vista.dolar?.venta ?? null } });
+      } catch (error) {
+        if (activeForm === form) errorBox.textContent = error.message.replace(/^HTTP \d+: /, '');
+        return;
+      } finally { form.revisando = false; }
+    }
     activeForm.payload = payload;
     activeForm.confirmed = true;
     const confirm = document.getElementById('form-confirm');
-    confirm.textContent = describeForm(kind, row, payload);
+    confirm.textContent = texto;
     confirm.hidden = false;
     document.getElementById('form-fields').hidden = true;
     document.getElementById('form-back').hidden = false;
@@ -2243,6 +2322,7 @@ async function handleFormSubmit(event) {
   } catch (error) {
     if (error.status === 401) { authState = 'unavailable'; liveMode = false; }
     errorBox.textContent = `No se confirmó el cambio. ${error.message}`;
+    if (kind === 'debt-pago' && error.status === 409) backToForm();
   } finally {
     writePending = false;
     reloadPending = false;
@@ -2255,14 +2335,19 @@ async function handleFormSubmit(event) {
 
 document.getElementById('life-form').addEventListener('submit', handleFormSubmit);
 document.getElementById('form-close').addEventListener('click', closeForm);
-document.getElementById('form-back').addEventListener('click', () => {
-  if (!activeForm || writePending) return;
+document.getElementById('form-back').addEventListener('click', () => { if (activeForm && !writePending) backToForm(); });
+function backToForm() {
   activeForm.confirmed = false;
   document.getElementById('form-fields').hidden = false;
   document.getElementById('form-confirm').hidden = true;
   document.getElementById('form-back').hidden = true;
   document.getElementById('form-submit').textContent = 'Revisar';
   document.getElementById('form-fields').querySelector('input, select')?.focus();
+}
+document.getElementById('form-fields').addEventListener('change', (event) => {
+  // La deuda elegida define quién la paga.
+  const deuda = event.target?.id === 'field-aplica_a' && (DATA.arrastres || []).find((a) => String(a.id) === event.target.value);
+  if (deuda) document.getElementById('field-pagador').value = deuda.deudor;
 });
 document.getElementById('form-fields').addEventListener('change', syncCustomProportion);
 document.getElementById('form-fields').addEventListener('input', syncCustomProportion);
@@ -3395,82 +3480,58 @@ function renderCreditoDetail() {
 function renderDeudaDetail() {
   const inner = document.getElementById('deuda-detail-inner');
   const canWrite = liveMode && !writePending && !reloadPending && !reloadFailed;
-  const anotar = `<button type="button" class="btn-print" data-write-action onclick="openForm('debt')" ${canWrite ? '' : 'disabled'}>Anotar una deuda</button>`;
+  const off = canWrite ? '' : 'disabled';
   if (DATA.loadErrors.gastos) {
     inner.innerHTML = '<div class="section-error" role="alert">No se pudo cargar data/gastos.json — no se puede mostrar el detalle de la deuda.</div>';
     return;
   }
-  const rows = getDebtRows().sort((a, b) => (a.fecha || '').localeCompare(b.fecha || ''));
+  const boton = (kind, id, texto, label) => `<button type="button" class="fijos-secondary table-action" data-write-action data-id="${escapeHtml(canonicalId(id))}" onclick="openForm('${kind}', this.dataset.id)" aria-label="${escapeHtml(label)}" ${off}>${texto}</button>`;
+  const item = (titulo, monto, detalle, botones = '') => `<li class="deuda-item">
+      <div class="deuda-fila"><span>${titulo}</span><span>${monto}</span></div>
+      ${detalle ? `<div class="deuda-nota">${detalle}</div>` : ''}${botones ? `<div class="deuda-botones">${botones}</div>` : ''}</li>`;
+  const grupo = (titulo, items) => items.length ? `<h4 class="deuda-titulo">${titulo}</h4><ul class="deuda-lista">${items.join('')}</ul>` : '';
+
+  const rows = getDebtRows().sort((a, b) => (b.fecha || '').localeCompare(a.fecha || ''));
   const arrastres = DATA.arrastres || [];
-  if (!rows.length && !arrastres.length) {
-    inner.innerHTML = `${deudaDesgloseHtml()}<div class="fijos-actions">${anotar}</div><div class="empty-state">Sin gastos ni deudas anotadas pendientes.</div>`;
-    return;
-  }
-  let debeP1 = 0, debeP2 = 0;
-  arrastres.forEach((a) => { if (a.deudor === P1) debeP1 += a.monto; else debeP2 += a.monto; });
-  const rowsData = rows.map((r) => {
-    const monto = Number(r.monto) || 0;
-    const { pct1, pct2 } = getRowPct(r);
-    const montoP1 = monto * (pct1 / 100);
-    const montoP2 = monto * (pct2 / 100);
-    if (r.pagado_por === P1) debeP2 += montoP2;
-    else debeP1 += montoP1;
-    return { r, monto, pct1, pct2, montoP1, montoP2 };
+  const anotadas = arrastres.filter((a) => a.tipo !== 'pago');
+  const aCuenta = arrastres.filter((a) => a.tipo === 'pago' && !anotadas.some((d) => d.id === a.aplica_a));
+  const net = DATA.deudaPendiente?.monto || 0;
+
+  const deudas = anotadas.map((a) => {
+    const { pagos, pesos, usd } = deudaQueda(a);
+    const original = usd === null ? fmtPesos(a.monto) : fmtUSD(a.usd);
+    const nota = a.nota || 'Resto de una compensación parcial';
+    const pagosHtml = pagos.map((pago) => `<div class="deuda-pago"><span>${escapeHtml(pago.fecha)} · ${escapeHtml(pago.nota)}${usd !== null ? ` = ${fmtUSD(pago.usd)}` : ''}</span>${boton('debt-pago-delete', pago.id, 'Deshacer', `Deshacer: ${pago.nota}`)}</div>`).join('');
+    return item(`${escapeHtml(nota)} <small>· ${escapeHtml(a.deudor)} debe</small>`,
+      usd === null ? fmtPesos(pesos) : `${fmtUSD(usd)} <small>≈ ${fmtPesos(pesos)}</small>`,
+      `${escapeHtml(a.fecha)}${pagos.length ? ` · eran ${original}` : ''}${pagosHtml}`,
+      boton('debt-pago', a.id, 'Pagó una parte', `Registrar un pago de ${nota}`) + boton('debt-saldar', a.id, 'Saldar', `Saldar deuda: ${nota}`)
+        + (pagos.length ? '' : boton('debt-delete', a.id, 'Eliminar', `Eliminar deuda: ${nota}`)));
   });
-  const net = debeP2 - debeP1;
-  const saldoText = Math.abs(net) < 1
-    ? 'sin saldo neto'
-    : net > 0 ? `${P2} debe ${fmtARS(net)} a ${P1}` : `${P1} debe ${fmtARS(Math.abs(net))} a ${P2}`;
+  const cuenta = aCuenta.map((a) => item(`${escapeHtml(a.acreedor)}: ${escapeHtml(a.nota)}`, `−${fmtPesos(a.monto)}`, escapeHtml(a.fecha),
+    boton('debt-pago-delete', a.id, 'Deshacer', `Deshacer: ${a.nota}`)));
+  const gastos = rows.map((r) => {
+    const { pct1, pct2 } = getRowPct(r);
+    const otro = r.pagado_por === P1 ? P2 : P1;
+    const pct = otro === P1 ? pct1 : pct2;
+    const nombre = r.descripcion_original || r.subcategoria || r.categoria;
+    return item(escapeHtml(nombre), `${otro} debe ${fmtPesos((Number(r.monto) || 0) * pct / 100)}`,
+      `${escapeHtml(r.fecha || '—')} · pagó ${escapeHtml(r.pagado_por)} ${fmtPesos(Number(r.monto) || 0)} · ${Math.round(pct * 10) / 10}% ${otro}`,
+      boton('expense-saldar', r.id, 'Saldar', `Saldar gasto ${nombre} del ${r.fecha}`));
+  });
+  const hay = rows.length + arrastres.length > 0;
+  const dolar = DATA.dolar && anotadas.some((a) => a.usd !== null) ? `<p class="form-help">Las deudas en dólares siguen al oficial. ${dolarTexto(DATA.dolar)}</p>` : '';
   inner.innerHTML = `
     ${deudaDesgloseHtml()}
     <div class="fijos-actions">
-      ${anotar}
-      <button type="button" class="fijos-secondary" data-write-action onclick="openForm('expense-saldar-todas')" ${canWrite ? '' : 'disabled'}>Saldar gastos y deudas (${fmtPesos(arranqueDebtPesos(Math.abs(net)))})</button>
+      <button type="button" class="btn-print" data-write-action onclick="openForm('debt-pago')" ${off}>Registrar un pago</button>
+      <button type="button" class="fijos-secondary" data-write-action onclick="openForm('debt')" ${off}>Anotar una deuda</button>
+      ${hay ? `<button type="button" class="fijos-secondary" data-write-action onclick="openForm('expense-saldar-todas')" ${off}>Saldar gastos y deudas (${fmtPesos(arranqueDebtPesos(net))})</button>` : ''}
     </div>
-    <p class="td-muted" style="font-size:11px;margin:4px 0 10px">${rows.length + arrastres.length} ítem${rows.length + arrastres.length === 1 ? '' : 's'} sin saldar · neto ${saldoText}.
-      Incluye todo gasto pagado por ${P1} o ${P2} (nunca "Común"), sin importar el mes de origen — una deuda sigue vigente hasta que se salda explícitamente. Los fijos no se saldan acá, sino al cerrar su mes.
-      ${canWrite ? '' : ' Saldar requiere conexión en vivo; en modo snapshot el detalle es de solo lectura.'}</p>
-    <table>
-      <thead><tr>
-        <th>Fecha</th><th>Descripción</th>
-        <th style="text-align:right">Monto</th>
-        <th style="text-align:right">% ${P1}</th><th style="text-align:right">% ${P2}</th>
-        <th style="text-align:right">$ ${P1}</th><th style="text-align:right">$ ${P2}</th>
-        <th></th>
-      </tr></thead>
-      <tbody>
-        ${rowsData.map(({ r, monto, pct1, pct2, montoP1, montoP2 }) => `<tr>
-          <td class="td-muted">${escapeHtml(r.fecha || '—')}</td>
-          <td>${escapeHtml(r.descripcion_original || r.subcategoria || r.categoria)}
-            <br><span class="td-muted" style="font-size:11px">pagó: ${escapeHtml(r.pagado_por)}</span>
-          </td>
-          <td class="td-amount">${fmtARS(monto)}</td>
-          <td class="td-muted" style="text-align:right">${pct1}%</td>
-          <td class="td-muted" style="text-align:right">${pct2}%</td>
-          <td class="td-amount">${fmtARS(montoP1)}</td>
-          <td class="td-amount">${fmtARS(montoP2)}</td>
-          <td style="text-align:center"><button type="button" class="fijos-secondary table-action" data-write-action data-id="${escapeHtml(canonicalId(r.id))}" onclick="openForm('expense-saldar', this.dataset.id)" aria-label="Saldar gasto ${escapeHtml(r.descripcion_original || r.categoria)} del ${escapeHtml(r.fecha)}" ${canWrite ? '' : 'disabled'}>Saldar</button></td>
-        </tr>`).join('')}
-        ${arrastres.map((a) => `<tr class="debt-carryover">
-          <td class="td-muted">${escapeHtml(a.fecha)}</td>
-          <td>🤝 ${escapeHtml(a.deudor)} le debe a ${escapeHtml(a.acreedor)}
-            <br><span class="td-muted" style="font-size:11px">${escapeHtml(a.nota || 'Resto de una compensación parcial')}</span>
-          </td>
-          <td class="td-amount">${fmtARS(a.monto)}</td>
-          <td class="td-muted" style="text-align:right">—</td>
-          <td class="td-muted" style="text-align:right">—</td>
-          <td class="td-amount">${a.deudor === P1 ? fmtARS(a.monto) : fmtARS(0)}</td>
-          <td class="td-amount">${a.deudor === P2 ? fmtARS(a.monto) : fmtARS(0)}</td>
-          <td style="text-align:center">${[['saldar', 'Saldar'], ['delete', 'Eliminar']].map(([accion, texto]) => `<button type="button" class="fijos-secondary table-action" data-write-action data-id="${escapeHtml(canonicalId(a.id))}" onclick="openForm('debt-${accion}', this.dataset.id)" aria-label="${texto} deuda: ${escapeHtml(a.nota)}" ${canWrite ? '' : 'disabled'}>${texto}</button>`).join('')}</td>
-        </tr>`).join('')}
-      </tbody>
-      <tfoot><tr>
-        <td colspan="5" class="td-muted">Subtotales deuda activa</td>
-        <td class="td-amount td-accent">${fmtARS(debeP1)}</td>
-        <td class="td-amount td-accent">${fmtARS(debeP2)}</td>
-        <td></td>
-      </tr></tfoot>
-    </table>`;
+    ${canWrite ? '' : '<p class="form-help">Los cambios requieren conexión en vivo.</p>'}
+    ${dolar}
+    ${grupo('Deudas anotadas', deudas)}${grupo('Pagos a cuenta', cuenta)}${grupo(`Gastos sin saldar (${rows.length})`, gastos)}
+    ${hay ? '<p class="form-help">Los fijos no se saldan acá, sino al cerrar su mes.</p>' : '<div class="empty-state">Sin gastos ni deudas anotadas pendientes.</div>'}`;
 }
 
 // ── VISTA INGRESOS ───────────────────────────────────────────────────────
@@ -5863,7 +5924,7 @@ function buildArranqueReport(month, debt, carryovers = []) {
   const usesDynamic = items.some((item) => item.tipo_proporcion !== '50/50' && item.tipo_proporcion !== 'custom');
   return {
     month, ...result, excluidosCredito, personales, proportion, usesDynamic,
-    carryovers: (carryovers || []).map((a) => ({ fecha: a.fecha, deudor: a.deudor, acreedor: a.acreedor, monto: a.monto })),
+    carryovers: (carryovers || []).map((a) => ({ fecha: a.fecha, deudor: a.deudor, acreedor: a.acreedor, monto: a.monto, ...(a.tipo === 'pago' ? { tipo: 'pago' } : {}) })),
   };
 }
 
@@ -6079,7 +6140,7 @@ function arranqueSheetHtml(report, generatedAt, { pagos = {}, interactive = fals
     notes.push(`⏳ Usamos la proporción de ${arranqueMesCorto(proportion.mes)} porque ${arranqueMesCorto(report.month)} todavía no tiene los dos sueldos cargados. Cuando estén, volvé a generar.`);
   }
   if (report.carryovers?.length && report.deuda.monto > 0) {
-    notes.push(`⏩ La deuda incluye ${report.carryovers.map((a) => `${fmtPesos(a.monto)} arrastrados del ${escapeHtml(a.fecha.split('-').reverse().join('/'))} (${escapeHtml(a.deudor)} → ${escapeHtml(a.acreedor)})`).join(' y ')}.`);
+    notes.push(`⏩ La deuda incluye ${report.carryovers.map((a) => `${a.tipo === 'pago' ? 'un pago de ' : ''}${fmtPesos(a.monto)} ${a.tipo === 'pago' ? '' : 'arrastrados '}del ${escapeHtml(a.fecha.split('-').reverse().join('/'))} (${escapeHtml(a.tipo === 'pago' ? a.acreedor : a.deudor)} → ${escapeHtml(a.tipo === 'pago' ? a.deudor : a.acreedor)})`).join(' y ')}.`);
   }
   if (!closed && reaperturas.length) {
     const last = reaperturas[reaperturas.length - 1];
