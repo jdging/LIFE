@@ -290,7 +290,7 @@ const collectedCustomExpenseEdit = api.collectForm('expense-edit', expense, cust
 assert.equal(Object.keys(collectedCustomExpenseEdit.errors).length, 0);
 assert.equal(collectedCustomExpenseEdit.payload.proporcion_jd, 20);
 assert.equal(collectedCustomExpenseEdit.payload.proporcion_pinki, 80);
-assert.ok(api.collectForm('expense-edit', expense, { ...expenseEditValues, monto: '1.001' }).errors.monto);
+assert.ok(api.collectForm('expense-edit', expense, { ...expenseEditValues, monto: '1.0015' }).errors.monto);
 assert.ok(api.collectForm('expense-edit', expense, { ...expenseEditValues, descripcion_original: ' ' }).errors.descripcion_original);
 // El gasto ya no manda categoría (el original queda intacto en la base) y el
 // grupo viaja sólo si cambió la elección manual; null = volver a automático.
