@@ -2282,7 +2282,8 @@ document.getElementById('form-modal').addEventListener('keydown', (event) => {
 });
 
 // Pregunta el grupo mientras se escribe la descripción de un gasto NUEVO. Es
-// sólo una ayuda visual: si falla o llega tarde, el backend lo calcula al guardar.
+// una ayuda (el backend lo recalcula al guardar), pero define el 50/50 de las
+// salidas: por eso Revisar la espera, como mucho 3 s.
 async function updateGrupoSugerido(texto) {
   const form = activeForm;
   const input = document.getElementById('field-descripcion_original');
