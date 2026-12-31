@@ -15,7 +15,7 @@ Arranque y su reapertura lo cuentan sin casos especiales.
 import db
 import dolar
 
-_CENTAVO_USD = 0.01
+_MINIMO_USD = 0.0001  # los US$ se guardan con 4 decimales
 
 
 class PagoConflict(ValueError):
@@ -46,7 +46,7 @@ def _repartir(pago, filas, venta, neto):
             raise ValueError(f"Esa deuda es de {deuda['deudor']}, no de {pago['pagador']}.")
         queda = _queda(deuda, filas)
         if deuda["moneda"] == "USD":
-            monto, margen = pago["monto"] if en_usd else round(pago["monto"] / venta, 4), max(_CENTAVO_USD, 1 / venta)
+            monto, margen = pago["monto"] if en_usd else round(pago["monto"] / venta, 4), 1 / venta
             maximo = f"US$ {_numero(queda)} ($ {_numero(queda * venta)})"
         else:
             monto, margen = round(pago["monto"] * venta, 2) if en_usd else pago["monto"], 1
@@ -64,12 +64,12 @@ def _repartir(pago, filas, venta, neto):
     resto = round(pesos - a_pesos, 2)
     partes = []
     for deuda, queda in dolares:
-        if resto < 0.01 or queda < _CENTAVO_USD:
-            continue
         usd = min(round(resto / venta, 4), queda)
+        if usd < _MINIMO_USD:
+            continue
         partes.append(("USD", usd, deuda["id"]))
         resto = max(0.0, round(resto - usd * venta, 2))
-    if resto >= 1:  # menos de un peso es redondeo de la conversión
+    if resto > 0 and resto > _MINIMO_USD * venta:  # menos que eso es redondeo de la conversión
         a_pesos = round(a_pesos + resto, 2)
     return ([("ARS", a_pesos, None)] if a_pesos >= 0.01 else []) + partes
 
@@ -97,6 +97,7 @@ def registrar_pago(conn, pago, actor, *, simular):
         if esperado is not None and (abs(esperado["antes"] - antes) >= 0.01 or esperado["dolar"] != venta):
             raise PagoConflict("La deuda o el dólar cambiaron desde que lo revisaste. Volvé a revisarlo.")
         partes = _repartir(pago, filas, venta, antes)
+        deudas = {f["id"]: {"nota": f["nota"], "debia": _queda(f, filas)} for f in filas if f["tipo"] == "deuda"}
         receptor = "JD" if pago["pagador"] == "Pinki" else "Pinki"
         nota = f"Pagó {'US$' if pago['moneda'] == 'USD' else '$'} {_numero(pago['monto'])}"
         if pago["moneda"] == "USD" or any(moneda == "USD" for moneda, _, _ in partes):
@@ -118,9 +119,8 @@ def registrar_pago(conn, pago, actor, *, simular):
         else:
             filas = db.get_arrastres_pendientes(conn, hasta_mes=mes)
             for deuda in [f for f in filas if any(p[2] == f["id"] for p in partes)]:
-                minimo = _CENTAVO_USD if deuda["moneda"] == "USD" else 1
-                if _queda(deuda, filas) < minimo:
-                    db.saldar_deuda_en_tx(conn, deuda["id"], actor)
+                if _queda(deuda, filas) * (venta if deuda["moneda"] == "USD" else 1) < 1:
+                    db.saldar_deuda_en_tx(conn, deuda["id"], actor, pago["pago_id"])
             despues = _neto(conn, mes)
     except Exception:
         conn.rollback()
@@ -132,18 +132,21 @@ def registrar_pago(conn, pago, actor, *, simular):
     return {
         "pago_id": pago["pago_id"], "repetido": False, "antes": antes, "despues": 0.0 if saldado_todo else despues,
         "saldado_todo": saldado_todo, "dolar": cotizacion,
-        "partes": [{"moneda": m, "monto": v, "aplica_a": d} for m, v, d in partes],
+        "partes": [{"moneda": m, "monto": v, "aplica_a": d, **deudas.get(d, {})} for m, v, d in partes],
     }
 
 
 def eliminar_pago(conn, pago_id, actor):
-    """Deshace un pago completo (todas sus filas). False si no existe;
-    ValueError si ya quedó dentro de una deuda saldada."""
+    """Deshace un pago completo y reabre la deuda puntual que haya completado.
+    False si no existe; ValueError si quedó dentro de un saldado posterior."""
     conn.execute("BEGIN IMMEDIATE")
     try:
         filas = [dict(f) for f in conn.execute("SELECT * FROM deuda_arrastres WHERE pago_id = ?", (pago_id,))]
-        if any(f["saldado"] is not None for f in filas):
-            raise ValueError("Ese pago ya saldó una deuda: no se puede deshacer.")
+        if any(f["saldado"] is not None and f["saldado_por"] != pago_id for f in filas):
+            raise ValueError("Ese pago ya quedó dentro de una deuda saldada: no se puede deshacer.")
+        for fila in [dict(f) for f in conn.execute("SELECT * FROM deuda_arrastres WHERE saldado_por = ?", (pago_id,))]:
+            conn.execute("UPDATE deuda_arrastres SET saldado = NULL, saldado_por = NULL WHERE id = ?", (fila["id"],))
+            db._auditar(conn, "deuda_arrastres", fila["id"], "reabrir", actor, fila, {**fila, "saldado": None, "saldado_por": None})
         for fila in filas:
             conn.execute("DELETE FROM deuda_arrastres WHERE id = ?", (fila["id"],))
             db._auditar(conn, "deuda_arrastres", fila["id"], "baja", actor, fila, None)

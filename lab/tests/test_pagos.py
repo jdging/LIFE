@@ -124,9 +124,45 @@ class PagosTest(WsgiApiTestCase):
     def test_a_cuenta_reparte_en_varias_deudas_usd_y_salda_la_vieja(self):
         vieja, nueva = self.deuda(10, "USD", fecha="2026-04-01"), self.deuda(20, "USD", fecha="2026-04-02")
         r = self.pagar(15, moneda="USD")
-        self.assertEqual([(p["aplica_a"], p["monto"]) for p in r["partes"]], [(vieja["id"], 10), (nueva["id"], 5)])
+        self.assertEqual([(p["aplica_a"], p["debia"], p["monto"]) for p in r["partes"]], [(vieja["id"], 10, 10), (nueva["id"], 20, 5)])
         self.assertEqual({p["id"] for p in self.resumen()["debt_carryovers_pending"]} & {vieja["id"], nueva["id"]}, {nueva["id"]})
         self.assertAlmostEqual(self.neto(), 15 * 1655, delta=0.1)
+        self.assertEqual(self.request("DELETE", f"/api/debts/pagos/{r['pago_id']}")[0], 200)
+        self.assertEqual(self.neto(), 30 * 1655, "deshacer reabre la que había quedado saldada")
+
+    def test_deshacer_no_rompe_un_pago_que_completo_otro(self):
+        d, _ = self.deuda(1000), self.deuda(5000)
+        primero, segundo = self.pagar(400, aplica_a=d["id"]), self.pagar(600, aplica_a=d["id"])
+        self.assertEqual(self.request("DELETE", f"/api/debts/pagos/{primero['pago_id']}")[0], 409)
+        self.assertEqual(self.request("DELETE", f"/api/debts/pagos/{segundo['pago_id']}")[0], 200)
+        self.assertEqual(self.neto(), 5600)
+        self.assertEqual(self.request("DELETE", f"/api/debts/pagos/{primero['pago_id']}")[0], 200)
+        self.assertEqual(self.neto(), 6000)
+
+    def test_sin_partes_en_cero_por_redondeo(self):
+        self.deuda(10, "USD", fecha="2026-04-01")
+        self.deuda(20, "USD", fecha="2026-04-02")
+        self.assertEqual(len(self.pagar(16550.05)["partes"]), 1)
+
+    def test_saldar_todo_con_dolares_y_pagos(self):
+        self.deuda(100, "USD")
+        self.pagar(100000)
+        status, _, _ = self.request("POST", "/api/expenses/saldar-todas?hasta_mes=2026-04&esperado_deudor=Pinki&esperado_monto=65500")
+        self.assertEqual((status, self.neto(), self.resumen()["debt_carryovers_pending"]), (200, 0, []))
+
+    def test_base_anterior_migra_sin_cambiar_montos(self):
+        import sqlite3
+        conn = sqlite3.connect(":memory:")
+        conn.row_factory = sqlite3.Row
+        db.init_db(conn)
+        conn.execute("DROP TABLE deuda_arrastres")
+        conn.execute("CREATE TABLE deuda_arrastres (id INTEGER PRIMARY KEY, fecha TEXT, deudor TEXT, acreedor TEXT, "
+                     "monto REAL, nota TEXT, saldado TEXT, created_at TEXT)")
+        conn.execute("INSERT INTO deuda_arrastres VALUES (1, '2026-04-01', 'Pinki', 'JD', 351273.38, 'x', NULL, 'x')")
+        db.init_db(conn)
+        db.init_db(conn)
+        fila = db.get_arrastres_pendientes(conn, "2026-04")[0]
+        self.assertEqual((fila["monto"], fila["moneda"], fila["tipo"]), (351273.38, "ARS", "deuda"))
 
     def test_pago_en_dolares_a_deuda_en_pesos(self):
         self.deuda(331000)
@@ -224,7 +260,7 @@ class PagosTest(WsgiApiTestCase):
         self.deuda(100)
         for malo in ({"monto": 0}, {"monto": -1}, {"monto": 1.001}, {"monto": "5"}, {"pagador": "Común"}, {"moneda": "EUR"},
                      {"aplica_a": 0}, {"aplica_a": True}, {"pago_id": "x"}, {"fecha": "2026-02-30"}, {"fecha": "2999-01-01"},
-                     {"simular": 1}, {"mes": "2026-03"}, {"mes": 4}, {"mes": "2026-13"}, {"simular": False}, {"esperado": {}}, {"extra": 1}):
+                     {"simular": 1}, {"mes": "2026-03"}, {"mes": 4}, {"mes": "2026-13"}, {"mes": "2099-12"}, {"simular": False}, {"esperado": {}}, {"extra": 1}):
             self.assertEqual(self.request("POST", "/api/debts/pagos", {**self.pago(5), **malo})[0], 400, malo)
         self.assertEqual(self.request("POST", "/api/debts", {
             "fecha": "2026-04-10", "deudor": "Pinki", "monto": 1, "nota": "x", "moneda": "EUR"})[0], 400)

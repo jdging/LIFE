@@ -585,6 +585,7 @@ def _migrar_columnas_deuda_arrastres(conn: sqlite3.Connection) -> None:
         ("tipo", "TEXT NOT NULL DEFAULT 'deuda'"),  # 'deuda' | 'pago' (ver pagos.py)
         ("aplica_a", "INTEGER"),
         ("pago_id", "TEXT"),
+        ("saldado_por", "TEXT"),  # pago que completó una deuda puntual: permite deshacerlo
     ):
         if columna not in existentes:
             conn.execute(f"ALTER TABLE deuda_arrastres ADD COLUMN {columna} {definicion}")
@@ -1281,15 +1282,16 @@ def crear_deuda(conn: sqlite3.Connection, deuda: dict, actor: str) -> dict:
     return nueva
 
 
-def saldar_deuda_en_tx(conn: sqlite3.Connection, deuda_id: int, actor: str) -> dict:
+def saldar_deuda_en_tx(conn: sqlite3.Connection, deuda_id: int, actor: str, pago_id: Optional[str] = None) -> dict:
     """Salda una deuda anotada junto con sus pagos parciales. Las filas en US$
     quedan congeladas al dólar con que se saldaron. Sin abrir transacción."""
     hoy, resultado = date.today().isoformat(), None
     for antes in get_arrastres_pendientes(conn):
         if deuda_id not in (antes["id"], antes["aplica_a"]):
             continue
-        despues = {**antes, "saldado": hoy}
-        conn.execute("UPDATE deuda_arrastres SET saldado = ?, monto = ? WHERE id = ?", (hoy, antes["monto"], antes["id"]))
+        despues = {**antes, "saldado": hoy, "saldado_por": pago_id}
+        conn.execute("UPDATE deuda_arrastres SET saldado = ?, monto = ?, saldado_por = ? WHERE id = ?",
+                     (hoy, antes["monto"], pago_id, antes["id"]))
         _auditar(conn, "deuda_arrastres", antes["id"], "saldar", actor, antes, despues)
         if antes["id"] == deuda_id:
             resultado = despues
@@ -1894,23 +1896,22 @@ def reabrir_arranque(
                  json.dumps(dict(despues), ensure_ascii=False), hoy),
             )
         for arrastre_id in arrastres:
-            cursor = conn.execute(
-                "UPDATE deuda_arrastres SET saldado = NULL WHERE id = ? AND saldado = ?", (arrastre_id, fecha)
-            )
+            fila = conn.execute(
+                "SELECT * FROM deuda_arrastres WHERE id = ? AND saldado = ?", (arrastre_id, fecha)
+            ).fetchone()
+            if fila is None:
+                continue
+            conn.execute("UPDATE deuda_arrastres SET saldado = NULL WHERE id = ?", (arrastre_id,))
             # Ya se transfirió: lo que era US$ queda en los pesos de ese cierre. Si
             # volviera a flotar, una suba del dólar se cobraría sobre algo pagado.
-            if cursor.rowcount and transferencia_hecha:
+            if transferencia_hecha:
                 conn.execute(
                     "UPDATE deuda_arrastres SET moneda = 'ARS', monto_usd = NULL, "
                     "nota = nota || ' (pasada a pesos al reabrir ' || ? || ')' WHERE id = ? AND moneda = 'USD'",
                     (mes, arrastre_id),
                 )
-            if cursor.rowcount:
-                conn.execute(
-                    "INSERT INTO auditoria (tabla, fila_id, accion, actor, antes_json, despues_json, creado_en) "
-                    "VALUES ('deuda_arrastres', ?, 'reabrir', ?, NULL, NULL, ?)",
-                    (arrastre_id, actor, hoy),
-                )
+            nueva = conn.execute("SELECT * FROM deuda_arrastres WHERE id = ?", (arrastre_id,)).fetchone()
+            _auditar(conn, "deuda_arrastres", arrastre_id, "reabrir", actor, dict(fila), dict(nueva))
         cierre_json = json.dumps({k: v for k, v in cierre.items()}, ensure_ascii=False)
         cursor = conn.execute(
             "INSERT INTO arranque_reaperturas (mes, reabierto_en, actor, transferencia_hecha, deudor, monto, cierre_json) "

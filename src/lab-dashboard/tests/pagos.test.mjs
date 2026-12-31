@@ -32,7 +32,7 @@ function load(respuesta) {
   return { ctx, el, pedidos, revisar: () => ctx.handleFormSubmit({ preventDefault() {}, currentTarget: {} }) };
 }
 const vista = { antes: 827500, despues: 627500, saldado_todo: false, repetido: false,
-  dolar: { venta: 1655, obtenida_en: new Date().toISOString() }, partes: [{ moneda: 'USD', monto: 120.8459, aplica_a: 7 }] };
+  dolar: { venta: 1655, obtenida_en: new Date().toISOString() }, partes: [{ moneda: 'USD', monto: 120.8459, aplica_a: 7, nota: 'Notebook', debia: 500 }] };
 
 test('Revisar simula en el servidor y muestra debía, paga y queda', async () => {
   const f = load(() => vista);

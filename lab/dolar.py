@@ -4,6 +4,7 @@ El servidor guarda la última cotización: tarjeta, detalle y Arranque valúan
 igual desde cualquier celular, y si la fuente se cae se sigue con la última.
 La consulta a la red se hace siempre FUERA de una transacción.
 """
+import http.client
 import json
 import sqlite3
 import time
@@ -43,7 +44,7 @@ def actualizar(conn):
             return actual
     try:
         venta = consultar()
-    except (OSError, ValueError, AttributeError):
+    except (OSError, http.client.HTTPException, ValueError, AttributeError):
         _ultimo_fallo = time.monotonic()
         return actual
     _ultimo_fallo = 0.0

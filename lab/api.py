@@ -811,8 +811,10 @@ class _App:
             return self._error(start_response, 400, "pago_id inválido.")
         if not self._is_debt_date(data["fecha"]):
             return self._error(start_response, 400, "fecha debe ser 'YYYY-MM-DD' válida y no futura.")
-        if not isinstance(data["mes"], str) or not _is_iso_date(data["mes"] + "-01") or data["mes"] < data["fecha"][:7]:
-            return self._error(start_response, 400, "mes debe ser 'YYYY-MM' y no anterior a la fecha.")
+        if not isinstance(data["mes"], str) or not _is_iso_date(data["mes"] + "-01") or not (
+            data["fecha"][:7] <= data["mes"] <= (date.today() + timedelta(days=1)).isoformat()[:7]
+        ):
+            return self._error(start_response, 400, "mes debe ser 'YYYY-MM', no futuro ni anterior a la fecha.")
         if data["pagador"] not in ("JD", "Pinki") or data["moneda"] not in ("ARS", "USD"):
             return self._error(start_response, 400, "pagador o moneda inválidos.")
         if not _valid_money(data["monto"]) or data["moneda"] == "USD" and data["monto"] > 100_000_000:

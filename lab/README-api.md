@@ -93,7 +93,8 @@ el límite técnico, responden `422` sin números inventados.
 | `PATCH /api/expenses/:id` | Subconjunto no vacío de los campos del alta, **excepto `cuotas_total`** (ver nota abajo) | `{"expense":{...}}`; rechaza con `404` si el gasto no existe o está borrado |
 | `grupo` en gastos | Alta y PATCH aceptan `grupo` (manual; `null` en PATCH = automático). `categoria` es opcional en el alta | Toda lectura de gasto trae `grupo` y `grupo_origen` |
 | `POST /api/expenses/grupo-sugerido` | `descripcion` | `{"grupo":"…","grupo_origen":"…"}`; no escribe |
-| `POST /api/debts` | `fecha` (no futura), `deudor` (JD/Pinki), `monto`, `nota` | `201 {"debt":{...}}`; suma a la deuda, no a gastos |
+| `POST /api/debts/pagos`, `DELETE /api/debts/pagos/:pago_id` | Pago parcial y deshacer; campos en `src/lab-dashboard/api-contract.md` | `{"payment":{...}}` / `{"deleted":true,...}` |
+| `POST /api/debts` | `fecha` (no futura), `deudor` (JD/Pinki), `monto`, `nota`, `moneda` opcional (ARS/USD) | `201 {"debt":{...}}`; suma a la deuda, no a gastos |
 | `POST /api/debts/:id/saldar`, `DELETE /api/debts/:id` | Sin cuerpo | `{"debt":{...}}` / `{"deleted":true,"id":N}`; `404` no existe, `409` ya saldada |
 | `DELETE /api/expenses/:id` | Sin cuerpo | `{"deleted":true,"id":N}`; borra lógicamente solo esa cuota |
 | `POST /api/expenses/:id/saldar` | Sin cuerpo | `{"expense":{...}}` con `saldado` en `YYYY-MM-DD`; `404` si no existe, `409` si ya está borrado, ya saldado, o `pagado_por='Común'` (un gasto común nunca genera deuda) |

@@ -662,7 +662,8 @@ ${slice('const MAX_SQLITE_ID = ', 'function adaptLiveMovement(')}
 const P1 = 'JD', P2 = 'Pinki';
 let liveMode = true, writePending = false, reloadPending = false, reloadFailed = false;
 function fmtARS(value) { return '$' + value; }
-${slice('function getDebtRows(', '// ── ESTADO')}
+function thisMonth() { return '2026-09'; }
+${slice('const esCuotaFutura = ', '// ── ESTADO')}
 ${slice('function getRowPct(', '// ── FILTROS DE DATOS')}
 ${slice('function renderDeudaDetail(', 'function renderIngresosView(')}
 // El desglose con fijos se prueba en deuda-total.test.mjs.
@@ -748,9 +749,14 @@ api.DATA.gastos = [
 const saldarTodasCollected = api.collectForm('expense-saldar-todas', null, {});
 assert.equal(saldarTodasCollected.payload, null);
 assert.equal(Object.keys(saldarTodasCollected.errors).length, 0);
-assert.deepEqual(Array.from(api.routeForForm('expense-saldar-todas', null)), ['POST', '/api/expenses/saldar-todas']);
-assert.equal(api.describeForm('expense-saldar-todas', null, null),
-  'Saldar 2 gastos pendientes por un total de $1500.00. No incluye los fijos del Arranque de mes.');
+const deudaBackup = api.DATA.deudaPendiente;
+api.DATA.deudaPendiente = { deudor: 'Pinki', acreedor: 'JD', monto: 250 };
+api.DATA.gastos.push({ id: 204, fecha: '2999-01-01', monto: 9000, pagado_por: 'JD', tipo_proporcion: '50/50', saldado: null });
+assert.match(api.routeForForm('expense-saldar-todas', null)[1],
+  /^\/api\/expenses\/saldar-todas\?hasta_mes=\d{4}-\d{2}&esperado_deudor=Pinki&esperado_monto=250$/, 'No salda cuotas futuras');
+assert.match(api.describeForm('expense-saldar-todas', null, null),
+  /^Pinki le paga a JD .*250.* Se saldan 2 gastos.*No incluye los fijos del Arranque de mes ni 1 cuota de los próximos meses\.$/);
+api.DATA.deudaPendiente = deudaBackup;
 api.DATA.gastos = debtRowsBackup;
 
 // Reparto de gasto: atajos "100% JD" / "100% Pinki" (brief F1 #6). El backend
@@ -816,7 +822,7 @@ const writes = [
   ['expense', null, collectedExpense.payload, '/api/expenses', 201, { expenses: [expense] }],
   ['expense-edit', expense, collectedExpenseEdit.payload, '/api/expenses/21', 200, { expense }],
   ['expense-delete', expense, null, '/api/expenses/21', 200, { deleted: true, id: 21 }],
-  ['expense-saldar-todas', null, null, '/api/expenses/saldar-todas', 200,
+  ['expense-saldar-todas', null, null, api.routeForForm('expense-saldar-todas', null)[1], 200,
     { expenses: [{ ...expense, saldado: '2026-10-17' }], count: 1, total: 30 }],
   ['income', null, api.collectForm('income', null, incomeValues).payload, '/api/income', 201, { income }],
   ['income-edit', income, collectedIncome.payload, '/api/income/31', 200, { income }],

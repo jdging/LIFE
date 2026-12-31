@@ -655,6 +655,6 @@ Después de que `782fb0f3` superara Node 55/55, el coordinador reprodujo en Chro
 
 El gasto no tiene categoría visible: tiene un `grupo` calculado al leer por `lab/clasificador.py` (única fuente; `GRUPO_ICONS` en app.js repite los nombres). `gastos.categoria`/`subcategoria` quedan como dato histórico y como pista; el alta web guarda `Sin clasificar`. Telegram y los fijos siguen usando el catálogo. Para sumar una palabra: `_FUERTES` (gana a la categoría vieja) o `_DEBILES` (sólo decide sin categoría vieja).
 
-`deuda_arrastres` guarda toda deuda que no es un gasto: restos del Arranque y deudas anotadas a mano (`/api/debts`). Nunca cargar una deuda como gasto.
+`deuda_arrastres` guarda toda deuda que no es un gasto: restos del Arranque y deudas anotadas a mano (`/api/debts`). Nunca cargar una deuda como gasto. Desde 2026-12-31 también guarda pagos parciales (`tipo='pago'`, contra-asiento, `lab/pagos.py`) y deudas en US$ que siguen al oficial venta (`lab/dolar.py`); `monto` siempre está en pesos.
 
 La tarjeta de deuda suma además los fijos marcados en Arranques sin cerrar desde `FIJOS_EN_DEUDA_DESDE` (enero 2027; lo anterior se arregló por fuera). `deudaPendiente` del backend NO los incluye: usar `deudaTotal()` en el front.

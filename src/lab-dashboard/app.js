@@ -116,6 +116,18 @@ function hasFullProportion(r) {
 // — no respeta el período activo, igual que el saldo que muestra la card
 // (DATA.deudaPendiente): una deuda de un mes anterior sigue vigente hasta
 // que se salda explícitamente.
+// La tarjeta de deuda llega hasta este mes; las cuotas futuras van aparte.
+const esCuotaFutura = (row) => (row.fecha || '').slice(0, 7) > thisMonth();
+function saldarTodasTexto() {
+  const rows = getDebtRows().filter((row) => !esCuotaFutura(row));
+  const futuras = getDebtRows().length - rows.length;
+  const deuda = DATA.deudaPendiente;
+  const anotadas = (DATA.arrastres || []).length ? ', las deudas anotadas y sus pagos' : '';
+  return `${deuda?.monto ? `${deuda.deudor} le paga a ${deuda.acreedor} ${fmtPesos(arranqueDebtPesos(deuda.monto))}` : 'Están a mano'}. `
+    + `Se saldan ${rows.length} gasto${rows.length === 1 ? '' : 's'}${anotadas}. No incluye los fijos del Arranque de mes`
+    + `${futuras ? ` ni ${futuras} cuota${futuras === 1 ? '' : 's'} de los próximos meses` : ''}.`
+    + `${DATA.dolar && DATA.arrastres.some((a) => a.usd !== null) ? ` ${dolarTexto(DATA.dolar)}` : ''}`;
+}
 function getDebtRows() {
   return DATA.gastos.filter((r) => {
     if (r.saldado) return false;
@@ -1435,14 +1447,7 @@ function formMarkup(kind, row, categoriesCatalog) {
     const monto = Number(row.monto) || 0;
     return `<p>Se marcará como saldado: ${escapeHtml(row.descripcion_original || row.categoria)} · ${escapeHtml(row.fecha)} · ${fmtARSExact(monto)}, pagado por ${escapeHtml(row.pagado_por)} (reparto ${pct1}% ${P1} / ${pct2}% ${P2}). Deja de computar en la deuda neta; no se puede deshacer desde el dashboard.</p>`;
   }
-  if (kind === 'expense-saldar-todas') {
-    const rows = getDebtRows();
-    const arrastres = DATA.arrastres || [];
-    if (!rows.length && !arrastres.length) return '<p>No hay deudas pendientes para saldar.</p>';
-    const total = sum(rows, 'monto');
-    const extra = arrastres.length ? `, y las deudas anotadas con sus pagos` : '';
-    return `<p>Se van a marcar como saldados ${rows.length} gasto${rows.length === 1 ? '' : 's'} pendiente${rows.length === 1 ? '' : 's'}, por un total de ${fmtARSExact(total)}${extra}. No incluye los fijos del Arranque: esos se saldan al cerrar su mes. No se puede deshacer desde el dashboard.</p>`;
-  }
+  if (kind === 'expense-saldar-todas') return `<p>${escapeHtml(saldarTodasTexto())} No se puede deshacer desde el dashboard.</p>`;
   if (kind === 'income-delete') return `<p>Se dará de baja el ingreso de ${escapeHtml(row.persona)}: ${escapeHtml(row.descripcion_original || row.categoria)} · ${escapeHtml(row.fecha)} · ${fmtARSExact(row.monto)}.${row.categoria === 'Salario' ? ' Es un ingreso de Salario: esta baja puede cambiar la proporción del mes y las deudas.' : ''}</p>`;
   if (kind === 'fixed-delete') return `<p>La baja de ${escapeHtml(row.nombre)} crea una versión inactiva. El historial permanece.</p>${formField('fecha_baja', 'Fecha de baja', todayLocalISO(), 'date', 'required')}`;
   if (kind === 'inventory-delete') return `<p>Se dará de baja el bien "${escapeHtml(row.nombre)}"${row.categoria ? ` (${escapeHtml(row.categoria)})` : ''}, valor estimado ${fmtARSExact(row.valor_estimado)}.</p>`;
@@ -2072,11 +2077,10 @@ function describePago(payload, vista) {
   const monto = payload.moneda === 'USD' ? fmtUSD(payload.monto) : fmtPesos(payload.monto);
   const lineas = [`${payload.pagador} paga ${monto} (${payload.fecha}).`];
   for (const parte of partes) {
-    const deuda = (DATA.arrastres || []).find((a) => a.id === parte.aplica_a);
-    if (!deuda) continue;
-    const { pesos, usd } = deudaQueda(deuda);
+    if (parte.aplica_a === null) continue;
     const fmt = parte.moneda === 'USD' ? fmtUSD : fmtPesos;
-    lineas.push(`${deuda.nota || 'Deuda anotada'}: debía ${fmt(usd ?? pesos)}, paga ${fmt(parte.monto)}, queda ${fmt(Math.max(0, (usd ?? pesos) - parte.monto))}.`);
+    const queda = Math.max(0, parte.debia - parte.monto);
+    lineas.push(`${parte.nota || 'Deuda anotada'}: debía ${fmt(parte.debia)}, paga ${fmt(parte.monto)}, ${queda * (parte.moneda === 'USD' ? dolar.venta : 1) < 1 ? 'queda saldada' : `queda ${fmt(queda)}`}.`);
   }
   lineas.push(`Gastos y deudas anotadas: antes ${debe(antes)}; ahora ${debe(despues)}.`);
   if (vista.saldado_todo) lineas.push('Con esto se marcan como saldados todos los gastos y deudas anotadas. No se puede deshacer.');
@@ -2097,13 +2101,7 @@ function describeForm(kind, row, payload) {
   const recalcula = row && row.grupo_origen !== 'manual' && payload?.descripcion_original !== (row.descripcion_original || '');
   const grupoTexto = payload?.grupo || (recalcula ? 'se recalcula al guardar' : null) || (payload?.grupo === null ? 'automático' : row?.grupo || grupoSugerido || 'automático');
   if (kind === 'expense-saldar') return `Saldar el gasto #${canonicalId(row.id)}, ${fmtARSExact(row.monto)} pagado por ${row.pagado_por}. Deja de computar en la deuda neta.`;
-  if (kind === 'expense-saldar-todas') {
-    const rows = getDebtRows();
-    const total = sum(rows, 'monto');
-    const arrastres = DATA.arrastres || [];
-    const extra = arrastres.length ? ', más las deudas anotadas con sus pagos' : '';
-    return `Saldar ${rows.length} gasto${rows.length === 1 ? '' : 's'} pendiente${rows.length === 1 ? '' : 's'} por un total de ${fmtARSExact(total)}${extra}. No incluye los fijos del Arranque de mes.`;
-  }
+  if (kind === 'expense-saldar-todas') return saldarTodasTexto();
   if (kind === 'expense-delete') return `Baja solo de la cuota ${cuotaLabel(row)} del gasto #${row.id}, ${fmtARSExact(row.monto)}. Otras cuotas no se borran.`;
   if (kind === 'fixed-delete') return `Baja de ${row.nombre} desde ${payload.fecha_baja}. Se crea una versión inactiva; el historial permanece.`;
   if (kind === 'expense') return `${payload.descripcion_original}: ${fmtARSExact(payload.monto)}, ${payload.fecha}, ${payload.cuotas_total} cuota(s). Grupo: ${grupoTexto}. Medio: ${payload.medio_pago}. Pagó ${payload.pagado_por}; reparto ${payload.tipo_proporcion}${payload.tipo_proporcion === 'custom' ? ` (${payload.proporcion_jd}% JD / ${payload.proporcion_pinki}% Pinki)` : ''}.`;
@@ -2130,7 +2128,11 @@ function routeForForm(kind, row) {
   if (kind === 'expense-edit') return ['PATCH', `/api/expenses/${encodeURIComponent(canonicalId(row.id))}`];
   if (kind === 'expense-delete') return ['DELETE', `/api/expenses/${encodeURIComponent(canonicalId(row.id))}`];
   if (kind === 'expense-saldar') return ['POST', `/api/expenses/${encodeURIComponent(canonicalId(row.id))}/saldar`];
-  if (kind === 'expense-saldar-todas') return ['POST', '/api/expenses/saldar-todas'];
+  if (kind === 'expense-saldar-todas') {
+    // Sólo lo que muestra la tarjeta: ni cuotas futuras ni una deuda que cambió.
+    const { deudor, monto } = DATA.deudaPendiente || {};
+    return ['POST', `/api/expenses/saldar-todas?hasta_mes=${thisMonth()}${monto ? `&esperado_deudor=${deudor}&esperado_monto=${arranqueDebtPesos(monto)}` : ''}`];
+  }
   if (kind === 'debt') return ['POST', '/api/debts'];
   if (kind === 'debt-pago') return ['POST', '/api/debts/pagos'];
   if (kind === 'debt-pago-delete') return ['DELETE', `/api/debts/pagos/${encodeURIComponent(row.pago_id)}`];
@@ -3510,7 +3512,7 @@ function renderDeudaDetail() {
   });
   const cuenta = aCuenta.map((a) => item(`${escapeHtml(a.acreedor)}: ${escapeHtml(a.nota)}`, `−${fmtPesos(a.monto)}`, escapeHtml(a.fecha),
     boton('debt-pago-delete', a.id, 'Deshacer', `Deshacer: ${a.nota}`)));
-  const gastos = rows.map((r) => {
+  const gastoItem = (r) => {
     const { pct1, pct2 } = getRowPct(r);
     const otro = r.pagado_por === P1 ? P2 : P1;
     const pct = otro === P1 ? pct1 : pct2;
@@ -3518,7 +3520,9 @@ function renderDeudaDetail() {
     return item(escapeHtml(nombre), `${otro} debe ${fmtPesos((Number(r.monto) || 0) * pct / 100)}`,
       `${escapeHtml(r.fecha || '—')} · pagó ${escapeHtml(r.pagado_por)} ${fmtPesos(Number(r.monto) || 0)} · ${Math.round(pct * 10) / 10}% ${otro}`,
       boton('expense-saldar', r.id, 'Saldar', `Saldar gasto ${nombre} del ${r.fecha}`));
-  });
+  };
+  const gastos = rows.filter((r) => !esCuotaFutura(r)).map(gastoItem);
+  const futuras = rows.filter(esCuotaFutura).reverse().map(gastoItem);
   const hay = rows.length + arrastres.length > 0;
   const dolar = DATA.dolar && anotadas.some((a) => a.usd !== null) ? `<p class="form-help">Las deudas en dólares siguen al oficial. ${dolarTexto(DATA.dolar)}</p>` : '';
   inner.innerHTML = `
@@ -3530,7 +3534,7 @@ function renderDeudaDetail() {
     </div>
     ${canWrite ? '' : '<p class="form-help">Los cambios requieren conexión en vivo.</p>'}
     ${dolar}
-    ${grupo('Deudas anotadas', deudas)}${grupo('Pagos a cuenta', cuenta)}${grupo(`Gastos sin saldar (${rows.length})`, gastos)}
+    ${grupo('Deudas anotadas', deudas)}${grupo('Pagos a cuenta', cuenta)}${grupo(`Gastos sin saldar (${gastos.length})`, gastos)}${grupo(`Cuotas de los próximos meses (${futuras.length})`, futuras)}
     ${hay ? '<p class="form-help">Los fijos no se saldan acá, sino al cerrar su mes.</p>' : '<div class="empty-state">Sin gastos ni deudas anotadas pendientes.</div>'}`;
 }
 
