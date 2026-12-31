@@ -1,5 +1,8 @@
 # Bitácora del Proyecto
 
+### [2026-12-31] - Las salidas nuevas vienen mitad y mitad
+**Pedido de Juan:** "las salidas son mitad mitad", con posibilidad de cambiarlo. Al cargar un gasto cuyo grupo es Comer afuera o Salidas y viajes, el reparto queda en 50/50 en vez de por sueldos. Sólo en el alta web; si se toca el reparto a mano, no se vuelve a cambiar. No modifica gastos existentes ni Telegram.
+
 ### [2026-12-31] - Aviso del ajuste de alquiler por ICL
 **Pedido de Juan (25/12):** recordatorio en la página de cuándo cambia el alquiler, según arquiler.com. Quedó programado en `lab/alquiler-icl` sin publicar hasta hoy.
 - Arriba en Gastos y Fijos; destacado desde 45 días antes. Contrato fijo en `ALQUILER` (app.js): $1.200.000 desde 01/02/2026, cada 4 meses. Si cambia el contrato, editar esa constante.

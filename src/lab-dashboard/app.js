@@ -1497,6 +1497,7 @@ function formMarkup(kind, row, categoriesCatalog) {
         { value: 'pinki_100', label: '100% Pinki' },
         { value: 'custom', label: 'Manual por porcentajes' },
       ], tipoProporcion)}
+      ${isEdit ? '' : '<p class="form-help" id="reparto-salida-hint" aria-live="polite" hidden>Es una salida: va mitad y mitad. Podés cambiarlo.</p>'}
       <div id="custom-proportion" hidden>${formField('proporcion_jd', 'JD (%)', proporcionJd, 'number', 'min="0" max="100" step="0.01"')}
       ${formField('proporcion_pinki', 'Pinki (%)', proporcionPinki, 'number', 'min="0" max="100" step="0.01"')}</div>
       ${isEdit ? '' : formField('cuotas_total', 'Cantidad de cuotas', '1', 'number', 'required min="1" max="120" step="1"')}`;
@@ -2294,8 +2295,28 @@ function updateGrupoSugerido(texto) {
     grupoSugerido = grupo;
     option.textContent = !grupo ? 'Se detecta con la descripción'
       : grupo === SIN_GRUPO ? '❔ No lo reconozco: elegí uno o dejalo así' : `${grupoIcon(grupo)} ${grupo} · detectado`;
+    aplicarRepartoSalida();
   }, 300);
 }
+
+// Las salidas van mitad y mitad (Juan, 2026-12-31). Sólo en el alta, y sólo
+// mientras nadie haya tocado el reparto: la elección manual siempre gana.
+const GRUPOS_SALIDA = ['Comer afuera', 'Salidas y viajes'];
+function aplicarRepartoSalida() {
+  const reparto = document.getElementById('field-tipo_proporcion');
+  if (activeForm?.kind !== 'expense' || activeForm.confirmed || activeForm.repartoElegido || !reparto) return;
+  const esSalida = GRUPOS_SALIDA.includes(document.getElementById('field-grupo').value || grupoSugerido);
+  reparto.value = esSalida ? '50/50' : 'dinamico';
+  document.getElementById('reparto-salida-hint').hidden = !esSalida;
+  syncCustomProportion();
+}
+document.getElementById('form-fields').addEventListener('change', (event) => {
+  if (event.target?.id === 'field-grupo') aplicarRepartoSalida();
+  if (event.target?.id === 'field-tipo_proporcion' && activeForm?.kind === 'expense') {
+    activeForm.repartoElegido = true;
+    document.getElementById('reparto-salida-hint').hidden = true;
+  }
+});
 document.getElementById('form-fields').addEventListener('input', (event) => {
   if (event.target?.id !== 'field-descripcion_original') return;
   grupoSugerido = '';
