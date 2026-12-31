@@ -2197,7 +2197,15 @@ async function handleFormSubmit(event) {
   const errorBox = document.getElementById('form-errors');
   errorBox.textContent = '';
   if (!activeForm.confirmed) {
-    const values = Object.fromEntries(new FormData(event.currentTarget).entries());
+    const form = activeForm;
+    const formElement = event.currentTarget;
+    // El reparto depende del grupo: no revisar con una detección a medias.
+    for (let vista; vista !== form.deteccion;) {
+      vista = form.deteccion;
+      await vista;
+    }
+    if (activeForm !== form || form.confirmed) return;
+    const values = Object.fromEntries(new FormData(formElement).entries());
     const { payload, errors } = collectForm(kind, row, values);
     document.querySelectorAll('.field-error').forEach((el) => { el.textContent = ''; });
     for (const [key, message] of Object.entries(errors)) {
@@ -2275,28 +2283,26 @@ document.getElementById('form-modal').addEventListener('keydown', (event) => {
 
 // Pregunta el grupo mientras se escribe la descripción de un gasto NUEVO. Es
 // sólo una ayuda visual: si falla o llega tarde, el backend lo calcula al guardar.
-let grupoTimer = null;
-function updateGrupoSugerido(texto) {
-  clearTimeout(grupoTimer);
+async function updateGrupoSugerido(texto) {
   const form = activeForm;
-  if (form?.kind !== 'expense') return;
-  grupoTimer = setTimeout(async () => {
-    let grupo = '';
-    if (texto.trim()) {
-      try {
-        const response = await fetch('/api/expenses/grupo-sugerido', { method: 'POST', credentials: 'same-origin',
-          headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ descripcion: texto.trim().slice(0, 500) }) });
-        if (response.ok) grupo = (await response.json()).grupo || '';
-      } catch { /* sin sugerencia */ }
-    }
-    const input = document.getElementById('field-descripcion_original');
-    const option = document.getElementById('field-grupo')?.options[0];
-    if (activeForm !== form || !option || input.value !== texto) return;
-    grupoSugerido = grupo;
-    option.textContent = !grupo ? 'Se detecta con la descripción'
-      : grupo === SIN_GRUPO ? '❔ No lo reconozco: elegí uno o dejalo así' : `${grupoIcon(grupo)} ${grupo} · detectado`;
-    aplicarRepartoSalida();
-  }, 300);
+  const input = document.getElementById('field-descripcion_original');
+  await new Promise((resolve) => { setTimeout(resolve, 300); });
+  if (activeForm !== form || input.value !== texto) return; // siguió escribiendo
+  let grupo = '';
+  if (texto.trim()) {
+    try {
+      const response = await fetch('/api/expenses/grupo-sugerido', { method: 'POST', credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ descripcion: texto.trim().slice(0, 500) }),
+        signal: AbortSignal.timeout(3000) });
+      if (response.ok) grupo = (await response.json()).grupo || '';
+    } catch { /* sin sugerencia */ }
+  }
+  const option = document.getElementById('field-grupo')?.options[0];
+  if (activeForm !== form || !option || input.value !== texto) return;
+  grupoSugerido = grupo;
+  option.textContent = !grupo ? 'Se detecta con la descripción'
+    : grupo === SIN_GRUPO ? '❔ No lo reconozco: elegí uno o dejalo así' : `${grupoIcon(grupo)} ${grupo} · detectado`;
+  aplicarRepartoSalida();
 }
 
 // Las salidas van mitad y mitad (Juan, 2026-12-31). Sólo en el alta, y sólo
@@ -2304,10 +2310,12 @@ function updateGrupoSugerido(texto) {
 const GRUPOS_SALIDA = ['Comer afuera', 'Salidas y viajes'];
 function aplicarRepartoSalida() {
   const reparto = document.getElementById('field-tipo_proporcion');
-  if (activeForm?.kind !== 'expense' || activeForm.confirmed || activeForm.repartoElegido || !reparto) return;
-  const esSalida = GRUPOS_SALIDA.includes(document.getElementById('field-grupo').value || grupoSugerido);
+  const grupo = document.getElementById('field-grupo');
+  const aviso = document.getElementById('reparto-salida-hint');
+  if (activeForm?.kind !== 'expense' || activeForm.confirmed || activeForm.repartoElegido || !reparto || !grupo || !aviso) return;
+  const esSalida = GRUPOS_SALIDA.includes(grupo.value || grupoSugerido);
   reparto.value = esSalida ? '50/50' : 'dinamico';
-  document.getElementById('reparto-salida-hint').hidden = !esSalida;
+  aviso.hidden = !esSalida;
   syncCustomProportion();
 }
 document.getElementById('form-fields').addEventListener('change', (event) => {
@@ -2318,9 +2326,9 @@ document.getElementById('form-fields').addEventListener('change', (event) => {
   }
 });
 document.getElementById('form-fields').addEventListener('input', (event) => {
-  if (event.target?.id !== 'field-descripcion_original') return;
+  if (event.target?.id !== 'field-descripcion_original' || activeForm?.kind !== 'expense') return;
   grupoSugerido = '';
-  updateGrupoSugerido(event.target.value);
+  activeForm.deteccion = updateGrupoSugerido(event.target.value);
 });
 
 // ── VISTA GASTOS ─────────────────────────────────────────────────────────

@@ -47,3 +47,56 @@ test('no toca una edición ni un gasto que ya se está confirmando', () => {
   f.ctx.activeForm.confirmed = true;
   assert.equal(f.detectar('Comer afuera'), 'dinamico');
 });
+
+// Flujo real con tiempos: Revisar apenas se escribe la descripción.
+function loadSubmit(responder) {
+  const el = {};
+  const get = (id) => (el[id] ||= { value: '', hidden: false, textContent: '', handlers: [], options: [{ textContent: '' }],
+    focus() {}, addEventListener(type, handler) { this.handlers.push([type, handler]); } });
+  get('field-tipo_proporcion').value = 'dinamico';
+  const vistas = [];
+  const ctx = {
+    document: { getElementById: get, querySelectorAll: () => [] }, setTimeout, AbortSignal, Object,
+    fetch: async (path, options) => ({ ok: true, json: async () => ({ grupo: await responder(JSON.parse(options.body).descripcion) }) }),
+    FormData: class { entries() { return Object.entries({ reparto: get('field-tipo_proporcion').value }); } },
+    collectForm: (kind, row, values) => ({ payload: values, errors: {} }), describeForm: (kind, row, payload) => { vistas.push(payload.reparto); return ''; },
+    syncCustomProportion() {}, grupoIcon: () => '', SIN_GRUPO: 'Sin grupo',
+    liveMode: true, writePending: false, reloadPending: false, reloadFailed: false, inventoryAvailable: true,
+    activeForm: { kind: 'expense', row: null, confirmed: false }, grupoSugerido: '',
+  };
+  vm.createContext(ctx);
+  const cut = (from, to) => source.slice(source.indexOf(from), source.indexOf(to, source.indexOf(from)));
+  vm.runInContext(`${cut('async function handleFormSubmit(', "document.getElementById('life-form').addEventListener")}
+    ${cut('async function updateGrupoSugerido(', '// ── VISTA GASTOS')}`, ctx);
+  return {
+    vistas,
+    escribir(texto) {
+      get('field-descripcion_original').value = texto;
+      get('form-fields').handlers.filter(([type]) => type === 'input')
+        .forEach(([, handler]) => handler({ target: { id: 'field-descripcion_original', value: texto } }));
+    },
+    revisar: () => ctx.handleFormSubmit({ preventDefault() {}, currentTarget: {} }),
+  };
+}
+
+test('Revisar espera la detección: entra a 50/50, sale de 50/50 y no confirma dos veces', async () => {
+  const grupos = { cena: 'Comer afuera', 'super coto': 'Comida en casa' };
+  const rapido = loadSubmit((texto) => grupos[texto]);
+  rapido.escribir('cena');
+  await Promise.all([rapido.revisar(), rapido.revisar()]);
+  assert.deepEqual(rapido.vistas, ['50/50']);
+
+  const cambia = loadSubmit((texto) => grupos[texto]);
+  cambia.escribir('cena');
+  await new Promise((resolve) => { setTimeout(resolve, 400); });
+  cambia.escribir('super coto');
+  await cambia.revisar();
+  assert.deepEqual(cambia.vistas, ['dinamico']);
+});
+
+test('si la detección falla, Revisar funciona igual', async () => {
+  const caida = loadSubmit(() => { throw new Error('sin red'); });
+  caida.escribir('cena');
+  await caida.revisar();
+  assert.deepEqual(caida.vistas, ['dinamico']);
+});
