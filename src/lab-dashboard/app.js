@@ -6597,7 +6597,7 @@ function renderAlquilerAviso() {
   const reintentar = iclEstado === 'error' ? '<button type="button" class="fijos-secondary" onclick="reintentarIcl()">Reintentar</button>' : '';
   box.classList.toggle('destacado', estado.destacado);
   box.innerHTML = `<div><p class="alquiler-titulo">🔑 ${titulo}</p>${detalle ? `<p class="alquiler-detalle">${detalle}</p>` : ''}</div>
-    <div class="alquiler-acciones">${actualizar}${reintentar}<a class="fijos-secondary" href="${ALQUILER.link}" target="_blank" rel="noopener">Ver en arquiler ↗</a></div>`;
+    <div class="alquiler-acciones">${actualizar}${reintentar}<a class="fijos-secondary" href="${ALQUILER.link}" target="_blank" rel="noopener noreferrer">Ver en arquiler ↗</a></div>`;
 }
 
 // Abre el formulario de siempre precargado: nada se guarda sin revisar y confirmar.
