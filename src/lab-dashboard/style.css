@@ -680,6 +680,16 @@ button.card:active {
   margin-top: 4px;
 }
 
+/* ---- Desglose de la deuda ---- */
+
+.deuda-desglose { display: flex; flex-direction: column; align-items: stretch; gap: 4px; max-width: 520px; margin-bottom: 14px; font-size: 14px; color: var(--ink); }
+.deuda-fila { display: flex; justify-content: space-between; gap: 12px; padding: 6px 0; border-top: 1px solid var(--line); }
+.deuda-fila > span:last-child { flex: none; font-weight: 600; font-variant-numeric: tabular-nums; }
+.deuda-fila.deuda-total { border-top: 0; font-size: 16px; }
+.deuda-fila.deuda-sub { border-top: 0; padding: 2px 0 2px 14px; font-size: 13px; }
+.deuda-fila.deuda-sub > span:last-child { font-weight: 400; }
+.deuda-desglose .fijos-secondary { min-height: 44px; margin: 6px 0; }
+
 /* ---- En qué se fue ---- */
 
 .grupos-total { margin: -8px 0 10px; color: var(--ink-soft); font-size: 13px; }

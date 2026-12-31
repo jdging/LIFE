@@ -257,6 +257,7 @@ const ARRANQUE_MEDIO_ICON = { Transferencia: '🏦', Débito: '💳', Efectivo: 
 
 const DATA = {
   gastos: [], ingresos: [], fijos: [], resumen: [], deudaPendiente: null, arrastres: [],
+  fijosAbiertos: null, // pagadores de fijos por mes del Arranque; null = no se pudieron leer
   loadErrors: {}, compras: null, comprasError: null, recetas: null, recetasError: null,
   inventario: [], tarjetaVencimientos: [],
 };
@@ -421,18 +422,39 @@ function adaptCurrentDebt(value) {
   return { deudor: value.deudor, acreedor: value.acreedor, monto: value.monto };
 }
 
+// Los fijos entran a la deuda desde este mes: lo anterior Juan y Pinki ya lo
+// arreglaron por fuera, aunque esos Arranques nunca se cerraron (2026-12-31).
+const FIJOS_EN_DEUDA_DESDE = '2027-01';
+
+// Quién pagó cada fijo en los meses del Arranque sin cerrar: los tres
+// anteriores (para que un mes olvidado no desaparezca), el actual y el próximo.
+async function fetchFijosAbiertos(currentMonth) {
+  const [y, m] = currentMonth.split('-').map(Number);
+  const months = [-3, -2, -1, 0, 1].map((delta) => {
+    const index = y * 12 + m - 1 + delta;
+    return `${Math.floor(index / 12)}-${String(index % 12 + 1).padStart(2, '0')}`;
+  }).filter((mes) => mes >= FIJOS_EN_DEUDA_DESDE);
+  return Promise.all(months.map(async (mes) => {
+    const data = await fetchJSON(`/api/arranque?mes=${mes}`);
+    if (data?.mes !== mes || !data.pagos || typeof data.pagos !== 'object') throw new Error('Respuesta inválida: arranque');
+    return { mes, pagos: data.pagos, yaTransferido: data.ya_transferido || null, cerrado: !!data.cierre };
+  }));
+}
+
 async function loadLive() {
   const currentMonth = thisMonth();
   // Las rutas sin `month` devuelven todos los movimientos; `fixed/versions`
   // conserva la vigencia histórica y `summary` los porcentajes mensuales.
   // La serie de 1–24 meses se calcula localmente con estas respuestas completas:
   // consultar sólo el mes del período global ocultaría los meses anteriores.
-  const [expenses, income, inventory, versions, summary, currentSummary, tarjetaVencimientos] = await Promise.all([
+  const [expenses, income, inventory, versions, summary, currentSummary, tarjetaVencimientos, fijosAbiertos] = await Promise.all([
     fetchJSON('/api/expenses'), fetchJSON('/api/income'),
     inventoryAvailable ? fetchJSON('/api/inventory') : Promise.resolve(null),
     fetchJSON('/api/fixed/versions'), fetchJSON('/api/summary'),
     fetchJSON(`/api/summary?month=${currentMonth}`),
     fetchJSON('/api/tarjeta-vencimientos'),
+    // Si falla, el panel carga igual y la deuda avisa que faltan los fijos.
+    fetchFijosAbiertos(currentMonth).catch(() => null),
   ]);
   const months = requireList(summary, 'months').map(adaptSummary);
   const current = adaptSummary(currentSummary);
@@ -453,6 +475,7 @@ async function loadLive() {
   };
   Object.assign(DATA, next, {
     loadErrors: {}, deudaPendiente: current.debt_pending_through_month, arrastres: current.debt_carryovers,
+    fijosAbiertos,
   });
   liveMode = true;
   authState = 'authenticated';
@@ -479,6 +502,7 @@ async function loadSnapshot() {
   DATA.resumen = r.status === 'fulfilled' ? r.value : [];
   DATA.deudaPendiente = d.status === 'fulfilled' ? d.value : null;
   DATA.arrastres = [];
+  DATA.fijosAbiertos = null;
   // Sin equivalente de snapshot para inventario (tabla nueva, sin archivo
   // data/inventario.json): esta pestaña queda vacía y de solo lectura hasta
   // que vuelva la conexión autenticada (ver renderInventarioView).
@@ -1407,7 +1431,7 @@ function formMarkup(kind, row, categoriesCatalog) {
     if (!rows.length && !arrastres.length) return '<p>No hay deudas pendientes para saldar.</p>';
     const total = sum(rows, 'monto');
     const extra = arrastres.length ? ` y ${arrastres.length} deuda${arrastres.length === 1 ? '' : 's'} arrastrada${arrastres.length === 1 ? '' : 's'} (${fmtARSExact(sum(arrastres, 'monto'))})` : '';
-    return `<p>Se van a marcar como saldados ${rows.length} gasto${rows.length === 1 ? '' : 's'} pendiente${rows.length === 1 ? '' : 's'}, por un total de ${fmtARSExact(total)}${extra}. Esto deja la deuda neta entre ${P1} y ${P2} en $0; no se puede deshacer desde el dashboard.</p>`;
+    return `<p>Se van a marcar como saldados ${rows.length} gasto${rows.length === 1 ? '' : 's'} pendiente${rows.length === 1 ? '' : 's'}, por un total de ${fmtARSExact(total)}${extra}. No incluye los fijos del Arranque: esos se saldan al cerrar su mes. No se puede deshacer desde el dashboard.</p>`;
   }
   if (kind === 'income-delete') return `<p>Se dará de baja el ingreso de ${escapeHtml(row.persona)}: ${escapeHtml(row.descripcion_original || row.categoria)} · ${escapeHtml(row.fecha)} · ${fmtARSExact(row.monto)}.${row.categoria === 'Salario' ? ' Es un ingreso de Salario: esta baja puede cambiar la proporción del mes y las deudas.' : ''}</p>`;
   if (kind === 'fixed-delete') return `<p>La baja de ${escapeHtml(row.nombre)} crea una versión inactiva. El historial permanece.</p>${formField('fecha_baja', 'Fecha de baja', todayLocalISO(), 'date', 'required')}`;
@@ -1528,7 +1552,7 @@ async function openForm(kind, id = null) {
   const form = activeForm = { kind, row, returnFocus, confirmed: false, payload: null };
   const titles = {
     expense: 'Agregar gasto', 'expense-edit': 'Editar gasto', 'expense-delete': 'Dar de baja una cuota', 'expense-saldar': 'Saldar gasto',
-    'expense-saldar-todas': 'Saldar todas las deudas',
+    'expense-saldar-todas': 'Saldar gastos y deudas',
     debt: 'Anotar una deuda', 'debt-saldar': 'Marcar deuda como pagada', 'debt-delete': 'Eliminar deuda',
     income: 'Agregar ingreso', 'income-edit': 'Editar ingreso', 'income-delete': 'Dar de baja ingreso',
     inventory: 'Agregar bien', 'inventory-edit': 'Editar bien', 'inventory-delete': 'Dar de baja bien',
@@ -2018,7 +2042,7 @@ function describeForm(kind, row, payload) {
     const total = sum(rows, 'monto');
     const arrastres = DATA.arrastres || [];
     const extra = arrastres.length ? `, más ${fmtARSExact(sum(arrastres, 'monto'))} de deuda arrastrada` : '';
-    return `Saldar ${rows.length} gasto${rows.length === 1 ? '' : 's'} pendiente${rows.length === 1 ? '' : 's'} por un total de ${fmtARSExact(total)}${extra}. Deja la deuda neta entre ${P1} y ${P2} en $0.`;
+    return `Saldar ${rows.length} gasto${rows.length === 1 ? '' : 's'} pendiente${rows.length === 1 ? '' : 's'} por un total de ${fmtARSExact(total)}${extra}. No incluye los fijos del Arranque de mes.`;
   }
   if (kind === 'expense-delete') return `Baja solo de la cuota ${cuotaLabel(row)} del gasto #${row.id}, ${fmtARSExact(row.monto)}. Otras cuotas no se borran.`;
   if (kind === 'fixed-delete') return `Baja de ${row.nombre} desde ${payload.fecha_baja}. Se crea una versión inactiva; el historial permanece.`;
@@ -2383,15 +2407,95 @@ function renderDeudaCard() {
     sub.textContent = 'No hay un saldo confirmado para mostrar';
     return;
   }
-  if (!d.deudor) {
+  const { total, meses, fijosOk } = deudaTotal();
+  if (!fijosOk) {
+    // Nunca el número menor como si fuera el total.
+    el.textContent = 'Incompleta';
+    el.classList.add('danger');
+    sub.textContent = `Faltan los fijos: no se pudieron leer. Sin ellos, ${d.deudor ? `${d.deudor} le debe ${fmtARS(d.monto)} a ${d.acreedor}` : 'no hay deuda'}`;
+    return;
+  }
+  if (!meses.length && !d.deudor) {
     el.textContent = '$0';
     el.classList.remove('danger');
     sub.textContent = 'sin deuda pendiente';
     return;
   }
-  el.textContent = fmtARS(d.monto);
-  el.classList.add('danger');
-  sub.textContent = `${d.deudor} le debe a ${d.acreedor} · ver detalle`;
+  el.textContent = fmtARS(meses.length ? Math.abs(total) : d.monto);
+  if (total) el.classList.add('danger');
+  else el.classList.remove('danger');
+  const incluye = meses.length ? ` · incluye fijos de ${meses.map((m) => mesNombre(m.mes)).join(' y ')}` : '';
+  sub.textContent = `${quienDebe(total)}${incluye} · ver detalle`;
+}
+
+// Deuda real entre JD y Pinki: gastos y deudas anotadas + fijos marcados en
+// meses del Arranque sin cerrar. Pesos enteros con signo (positivo = Pinki le
+// debe a JD), con la misma cuenta y redondeo que la hoja del Arranque.
+// `fijosOk` false = no se pudieron leer los fijos: el total está incompleto.
+function deudaTotal() {
+  const d = DATA.deudaPendiente;
+  if (!d) return null;
+  const pesos = arranqueDebtPesos(d.monto);
+  const gastos = d.deudor === P1 ? -pesos : pesos;
+  const fijosOk = Array.isArray(DATA.fijosAbiertos) && !DATA.loadErrors.fijos;
+  const meses = (fijosOk ? DATA.fijosAbiertos : [])
+    .filter(({ pagos, yaTransferido, cerrado }) => !cerrado && (Object.keys(pagos).length || yaTransferido?.monto > 0))
+    .map(({ mes, pagos, yaTransferido }) => {
+      const { lines } = buildArranqueReport(mes, null);
+      const neto = computeArranqueNeto(lines, pagos, null, yaTransferido);
+      return { mes, lines, pagos, neto, saldo: neto.terms.fijos + neto.terms.previo };
+    })
+    .filter(({ neto }) => neto.asignados > 0 || neto.previo.monto > 0);
+  return { gastos, meses, fijosOk, total: meses.reduce((acc, m) => acc + m.saldo, gastos) };
+}
+
+function quienDebe(saldo) {
+  if (!saldo) return 'están a mano';
+  return saldo > 0 ? `${P2} le debe a ${P1}` : `${P1} le debe a ${P2}`;
+}
+
+function mesNombre(ym) {
+  return MESES_LARGO[Number(ym.slice(5, 7)) - 1];
+}
+
+// Desglose del número de la tarjeta, arriba del detalle de deuda.
+function deudaDesgloseHtml() {
+  const deuda = deudaTotal();
+  if (!deuda) return '';
+  const { gastos, meses, fijosOk, total } = deuda;
+  if (!fijosOk) {
+    return '<p class="section-error" role="alert">No se pudieron leer los fijos: la deuda está incompleta. Recargá la página antes de transferir.</p>';
+  }
+  const fila = (texto, saldo, extra = '') => `<div class="deuda-fila${extra}"><span>${texto}</span>
+    <span>${saldo ? `${saldo > 0 ? P2 : P1} debe ${fmtPesos(Math.abs(saldo))}` : fmtPesos(0)}</span></div>`;
+  const bloques = meses.map(({ mes, lines, pagos, neto, saldo }) => {
+    const detalle = lines.map((line) => {
+      const reparto = arranquePagoReparto(pagos[String(line.id)], line);
+      if (!reparto) return '';
+      const pago = reparto[P1] && reparto[P2] ? 'pagaron los dos' : `pagó ${reparto[P1] ? P1 : P2}`;
+      return fila(`${escapeHtml(line.nombre)} <small>· ${pago}</small>`, reparto[P1] - line.jd, ' deuda-sub');
+    }).join('');
+    const previo = neto.terms.previo ? fila('Ya transferido en el cierre anterior', neto.terms.previo, ' deuda-sub') : '';
+    const faltan = neto.pendientes.length
+      ? `<p class="form-help">Parcial: falta marcar ${neto.pendientes.map((line) => escapeHtml(line.nombre)).join(', ')}.</p>` : '';
+    return `${fila(`Fijos de ${mesNombre(mes)}, sin cerrar`, saldo)}${detalle}${previo}${faltan}
+      <button type="button" class="fijos-secondary" onclick="openArranque('${mes}')">${neto.completo ? 'Revisar y cerrar' : 'Completar fijos de'} ${mesNombre(mes)}</button>`;
+  }).join('');
+  const marcar = mesParaMarcar();
+  return `<section class="deuda-desglose" aria-label="Cómo se compone la deuda">
+    ${meses.length ? `${fila(`<strong>${total ? 'Total' : 'Están a mano'}</strong>`, total, ' deuda-total')}
+      ${fila('Gastos y deudas anotadas', gastos)}${bloques}` : ''}
+    ${!marcar || meses.some((m) => m.mes === marcar) ? '' : `<button type="button" class="fijos-secondary" onclick="openArranque('${marcar}')">Marcar quién pagó un fijo de ${mesNombre(marcar)}</button>`}
+  </section>`;
+}
+
+// Primer mes (actual o próximo) con algún fijo sin marcar: "Pinki pagó las
+// expensas" a fin de mes abre el mes que viene y no pisa el que ya está completo.
+function mesParaMarcar() {
+  const actual = thisMonth();
+  const incompleto = (DATA.fijosAbiertos || []).find(({ mes, pagos, cerrado }) => mes >= actual && !cerrado
+    && !computeArranqueNeto(buildArranqueReport(mes, null).lines, pagos, null).completo);
+  return incompleto ? incompleto.mes : null;
 }
 
 // ── EN QUÉ SE FUE ────────────────────────────────────────────────────────
@@ -3267,7 +3371,7 @@ function renderDeudaDetail() {
   const rows = getDebtRows().sort((a, b) => (a.fecha || '').localeCompare(b.fecha || ''));
   const arrastres = DATA.arrastres || [];
   if (!rows.length && !arrastres.length) {
-    inner.innerHTML = `<div class="fijos-actions">${anotar}</div><div class="empty-state">Sin deuda pendiente — todo saldado.</div>`;
+    inner.innerHTML = `${deudaDesgloseHtml()}<div class="fijos-actions">${anotar}</div><div class="empty-state">Sin gastos ni deudas anotadas pendientes.</div>`;
     return;
   }
   let debeP1 = 0, debeP2 = 0;
@@ -3286,12 +3390,13 @@ function renderDeudaDetail() {
     ? 'sin saldo neto'
     : net > 0 ? `${P2} debe ${fmtARS(net)} a ${P1}` : `${P1} debe ${fmtARS(Math.abs(net))} a ${P2}`;
   inner.innerHTML = `
+    ${deudaDesgloseHtml()}
     <div class="fijos-actions">
       ${anotar}
-      <button type="button" class="fijos-secondary" data-write-action onclick="openForm('expense-saldar-todas')" ${canWrite ? '' : 'disabled'}>Saldar todas las deudas</button>
+      <button type="button" class="fijos-secondary" data-write-action onclick="openForm('expense-saldar-todas')" ${canWrite ? '' : 'disabled'}>Saldar gastos y deudas (${fmtPesos(arranqueDebtPesos(Math.abs(net)))})</button>
     </div>
     <p class="td-muted" style="font-size:11px;margin:4px 0 10px">${rows.length + arrastres.length} ítem${rows.length + arrastres.length === 1 ? '' : 's'} sin saldar · neto ${saldoText}.
-      Incluye todo gasto pagado por ${P1} o ${P2} (nunca "Común"), sin importar el mes de origen — una deuda sigue vigente hasta que se salda explícitamente.
+      Incluye todo gasto pagado por ${P1} o ${P2} (nunca "Común"), sin importar el mes de origen — una deuda sigue vigente hasta que se salda explícitamente. Los fijos no se saldan acá, sino al cerrar su mes.
       ${canWrite ? '' : ' Saldar requiere conexión en vivo; en modo snapshot el detalle es de solo lectura.'}</p>
     <table>
       <thead><tr>
@@ -5662,15 +5767,18 @@ function renderPrintSummary() {
   if (DATA.loadErrors.deudaPendiente || !DATA.deudaPendiente) {
     html += '<p class="print-missing">⚠ No hay un saldo de deuda pendiente confirmado para este resumen.</p>';
   } else {
-    const d = DATA.deudaPendiente;
-    if (d && d.deudor) {
+    const { total, gastos, meses, fijosOk } = deudaTotal();
+    const filas = [['Gastos y deudas anotadas', gastos], ...meses.map((m) => [`Fijos de ${mesNombre(m.mes)}, sin cerrar`, m.saldo])];
+    if (!fijosOk) html += '<p class="print-missing">⚠ Faltan los fijos: no se pudieron leer, la deuda está incompleta.</p>';
+    if (gastos || meses.length) {
       html += `
         <p class="print-missing">⚠ Deuda ACTUAL, todavía NO saldada al momento de generar este resumen (no varía según el período elegido arriba).</p>
         <table>
-          <tr><th>Deudor</th><th>Acreedor</th><th>Monto</th></tr>
-          <tr><td>${escapeHtml(d.deudor)}</td><td>${escapeHtml(d.acreedor)}</td><td>${fmtARS(d.monto)}</td></tr>
+          <tr><th>Concepto</th><th>Quién debe</th><th>Monto</th></tr>
+          ${filas.map(([texto, saldo]) => `<tr><td>${texto}</td><td>${quienDebe(saldo)}</td><td>${fmtPesos(Math.abs(saldo))}</td></tr>`).join('')}
+          ${fijosOk ? `<tr><td><strong>Total</strong></td><td>${quienDebe(total)}</td><td><strong>${fmtPesos(Math.abs(total))}</strong></td></tr>` : ''}
         </table>`;
-    } else {
+    } else if (fijosOk) {
       html += '<p class="print-note">Sin deuda pendiente registrada — todo saldado.</p>';
     }
   }
@@ -6139,6 +6247,10 @@ async function saveArranquePagos(changes) {
     if (arranqueState.month !== month) return;
     if (response.ok && result && result.mes === month && typeof result.pagos === 'object') {
       arranqueState.pagos = result.pagos;
+      const abierto = DATA.fijosAbiertos?.find((m) => m.mes === month);
+      if (abierto) abierto.pagos = result.pagos;
+      renderDeudaCard();
+      if (!document.getElementById('deuda-detail').hidden) renderDeudaDetail();
     } else if (response.status === 409) {
       conflict = true;
     } else {

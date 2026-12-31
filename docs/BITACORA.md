@@ -1,5 +1,14 @@
 # Bitácora del Proyecto
 
+### [2026-12-31] - Deuda neta incluye los fijos marcados en el Arranque
+**Pedido de Juan:** poder marcar "Pinki pagó las expensas" y que la deuda refleje su parte. El CEO (decisión delegada por Juan) eligió la versión mínima: sólo front, sin tocar saldar, cierre ni base.
+**Cambios (rama `lab/deuda-fijos`):**
+- Tarjeta, detalle e impreso muestran gastos y deudas + fijos marcados de meses sin cerrar (`deudaTotal`, misma cuenta que la hoja del Arranque). Mes parcial: suma lo marcado y avisa qué falta.
+- Botón "Marcar quién pagó un fijo": abre el primer mes incompleto (a fin de mes, el siguiente).
+- "Saldar todas" pasa a "Saldar gastos y deudas (monto)": los fijos se saldan al cerrar su mes. Si no se pueden leer los fijos, la tarjeta dice "Incompleta".
+- **Rige desde enero 2027** (`FIJOS_EN_DEUDA_DESDE`): Juan confirmó que lo anterior ya estaba arreglado por fuera, aunque diciembre figure sin cerrar. No cerrar diciembre para "limpiarlo": saldaría la deuda actual.
+**Revisar el 31/1/2027:** si lo usan pero no cierran, evaluar saldar fijos sueltos; si no lo usan, sacarlo. Pendiente aparte: la tabla de deuda de 8 columnas en celular.
+
 ### [2026-12-30] - Gastos: grupos automáticos, "En qué se fue" y deudas anotadas a mano
 **Pedido de Juan:** categoría y subcategoría "son como dos pasos extras" para gráficos que nunca mira y "están mal hechas". Dream team (CTO/CPO/UX/UI + CEO) y plan aprobado ("1a 2a"). Aclaró que los gastos "deuda…" son plata que Pinki le debía por tarjetas que pagó él.
 **Cambios (rama `lab/grupos-resumen`):**

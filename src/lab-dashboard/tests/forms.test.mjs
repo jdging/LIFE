@@ -43,6 +43,10 @@ const fetch = async (path, options = {}) => {
   if (!next && path === '/api/tarjeta-vencimientos') {
     return { ok: true, status: 200, json: async () => ({ vencimientos: [] }) };
   }
+  // Mismo criterio para los pagadores de fijos que lee la tarjeta de deuda.
+  if (!next && path.startsWith('/api/arranque?mes=')) {
+    return { ok: true, status: 200, json: async () => ({ mes: path.slice(-7), pagos: {}, cierre: null }) };
+  }
   if (!next) throw new Error(`Mock sin respuesta: ${path}`);
   if (next.status === 0) throw new Error('Sin red en prueba sintética');
   return { ok: next.status >= 200 && next.status < 300, status: next.status,
@@ -657,6 +661,9 @@ function fmtARS(value) { return '$' + value; }
 ${slice('function getDebtRows(', '// ── ESTADO')}
 ${slice('function getRowPct(', '// ── FILTROS DE DATOS')}
 ${slice('function renderDeudaDetail(', 'function renderIngresosView(')}
+// El desglose con fijos se prueba en deuda-total.test.mjs.
+function deudaDesgloseHtml() { return ''; }
+function fmtPesos(value) { return '$ ' + Math.round(value); }
 ({ renderDeudaDetail })`, { document: deudaDetailDocument, DATA: { loadErrors: {}, gastos: [
   { id: 11, fecha: '2026-09-01', monto: 1000, pagado_por: 'JD', categoria: 'Hogar',
     tipo_proporcion: 'custom', proporcion_jd: 50, proporcion_pinki: 50, saldado: null },
@@ -742,7 +749,7 @@ assert.equal(saldarTodasCollected.payload, null);
 assert.equal(Object.keys(saldarTodasCollected.errors).length, 0);
 assert.deepEqual(Array.from(api.routeForForm('expense-saldar-todas', null)), ['POST', '/api/expenses/saldar-todas']);
 assert.equal(api.describeForm('expense-saldar-todas', null, null),
-  'Saldar 2 gastos pendientes por un total de $1500.00. Deja la deuda neta entre JD y Pinki en $0.');
+  'Saldar 2 gastos pendientes por un total de $1500.00. No incluye los fijos del Arranque de mes.');
 api.DATA.gastos = debtRowsBackup;
 
 // Reparto de gasto: atajos "100% JD" / "100% Pinki" (brief F1 #6). El backend
