@@ -1788,6 +1788,9 @@ function normalizeDecimalInput(raw) {
   // existente para entradas realmente inválidas en vez de aceptar cualquier
   // combinación de separadores.
   if (/^\d*,\d{1,2}$/.test(trimmed)) return trimmed.replace(',', '.');
+  // "100.000" o "1.234.567,89": puntos de miles. Con tres cifras tras el punto
+  // nunca fue un decimal válido, así que no hay ambigüedad.
+  if (/^[1-9]\d{0,2}(?:\.\d{3})+(?:,\d{1,2})?$/.test(trimmed)) return trimmed.replaceAll('.', '').replace(',', '.');
   return trimmed;
 }
 

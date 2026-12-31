@@ -8,6 +8,7 @@
 - Revisar simula en el servidor; al confirmar se exige la misma deuda y el mismo dólar (409 si cambiaron). `pago_id` evita duplicados.
 - `saldado_por` guarda qué pago completó una deuda puntual, para poder deshacerlo. "Saldar gastos y deudas" ahora llega hasta el mes en pantalla: antes saldaba también cuotas futuras.
 - Al reabrir un cierre ya transferido, lo que era US$ queda en pesos.
+- Los montos aceptan puntos de miles ("100.000") en todos los formularios.
 - El detalle de deuda pasó de tabla a lista. Los fijos siguen saldándose al cerrar su mes.
 
 ### [2026-12-31] - Las salidas nuevas vienen mitad y mitad

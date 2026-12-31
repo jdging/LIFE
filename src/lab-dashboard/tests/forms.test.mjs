@@ -263,7 +263,7 @@ assert.equal(Object.keys(collectedExpense.errors).length, 0);
 assert.equal(collectedExpense.payload.proporcion_jd, 0);
 assert.equal(collectedExpense.payload.cuotas_total, 3);
 assert.equal('tarjeta_id' in collectedExpense.payload, false);
-assert.ok(api.collectForm('expense', null, { ...expenseValues, monto: '1.001' }).errors.monto);
+assert.ok(api.collectForm('expense', null, { ...expenseValues, monto: '1.0015' }).errors.monto);
 assert.ok(api.collectForm('expense', null, { ...expenseValues, cuotas_total: '121' }).errors.cuotas_total);
 assert.ok(api.collectForm('expense', null, { ...expenseValues, proporcion_pinki: '99' }).errors.proporcion_jd);
 
@@ -317,6 +317,10 @@ for (const [campo, valor] of [['monto', '0'], ['nota', ' '], ['fecha', '2999-01-
 }
 assert.match(api.describeForm('debt', null, collectedDebt.payload), /Pinki le debe a JD.*270.*no cuenta como gasto/);
 assert.deepEqual(Array.from(api.routeForForm('debt', null)), ['POST', '/api/debts']);
+for (const [texto, monto] of [['100.000', 100000], ['1.234.567,89', 1234567.89], ['1000.50', 1000.5], ['200,5', 200.5]]) {
+  assert.equal(api.collectForm('debt', null, { ...debtValues, monto: texto }).payload.monto, monto, texto);
+}
+for (const texto of ['10.00.000', '0.123', '1,000.50']) assert.ok(api.collectForm('debt', null, { ...debtValues, monto: texto }).errors.monto, texto);
 assert.equal(api.collectForm('debt', null, { ...debtValues, moneda: 'USD' }).payload.moneda, 'USD');
 assert.equal(JSON.stringify(api.collectForm('debt-pago-delete', { id: 1 }, {})), '{"payload":null,"errors":{}}', 'Deshacer no pide campos');
 assert.equal(JSON.stringify(api.collectForm('debt-pago', null, { fecha: '2020-01-02', pagador: 'Pinki', moneda: 'ARS', monto: '1000,50', aplica_a: '7' }).payload),
