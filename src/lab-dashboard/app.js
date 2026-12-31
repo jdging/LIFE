@@ -647,7 +647,8 @@ function renderView(v, enteringView = false) {
   else if (v === 'recetas') ensureRecetasLoaded(enteringView);
   else if (v === 'inventario') renderInventarioView();
   // Inversiones y Presupuesto se quedan en el estado vacío ya maquetado en index.html.
-  if (typeof renderAlquilerAviso === 'function') renderAlquilerAviso();
+  // Un aviso accesorio nunca debe cortar la recarga del panel ni los guardados.
+  try { renderAlquilerAviso(); } catch (error) { console.warn('Aviso de alquiler no disponible', error); }
 }
 
 // ── PERÍODO ──────────────────────────────────────────────────────────────
@@ -6497,7 +6498,20 @@ function alquilerMonto(serie, fecha) {
   return { monto: Math.round(ALQUILER.base * ultimo.valor / base), oficial: ultimo.fecha === fecha, al: ultimo.fecha };
 }
 
-// `fijoEn(fecha)` devuelve el alquiler cargado para esa fecha (o null).
+// Tolera el redondeo con que se cargue el monto (hasta 0,5 %).
+const alquilerCoincide = (cargado, monto) => Math.abs(cargado - monto) <= monto * 0.005;
+
+// Filas de la API externa: sólo fecha ISO y valor positivo; el resto se descarta.
+function iclFilasValidas(rows) {
+  return (Array.isArray(rows) ? rows : [])
+    .filter((row) => typeof row?.fecha === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(row.fecha) && Number(row.valor) > 0 && Number.isFinite(Number(row.valor)))
+    .map((row) => ({ fecha: row.fecha, valor: Number(row.valor) }));
+}
+
+// Un ajuste vencido se carga desde el mes en curso: no reescribe meses pasados.
+const alquilerDesde = (objetivo, hoy) => (objetivo > `${hoy.slice(0, 7)}-01` ? objetivo : `${hoy.slice(0, 7)}-01`);
+
+// `fijoEn(fecha)` devuelve el alquiler cargado para el MES de esa fecha (o null).
 // `serie` null = sin datos; `vivo` false = no se puede afirmar qué está cargado.
 function alquilerEstado(hoy, serie, fijoEn, vivo) {
   const { anterior, proximo } = alquilerFechas(hoy);
@@ -6506,7 +6520,7 @@ function alquilerEstado(hoy, serie, fijoEn, vivo) {
   if (anterior !== ALQUILER.inicio && serie && vivo) {
     const previo = alquilerMonto(serie, anterior);
     const cargado = fijoEn(hoy);
-    if (previo?.oficial && cargado !== null && Math.abs(cargado - previo.monto) > 1) {
+    if (previo?.oficial && cargado !== null && !alquilerCoincide(cargado, previo.monto)) {
       objetivo = anterior;
       vencido = true;
     }
@@ -6514,7 +6528,7 @@ function alquilerEstado(hoy, serie, fijoEn, vivo) {
   let calculo = serie ? alquilerMonto(serie, objetivo) : null;
   const paraObjetivo = vivo ? fijoEn(objetivo) : null;
   const aplicado = !vencido && !!calculo?.oficial && paraObjetivo !== null
-    && Math.abs(paraObjetivo - calculo.monto) <= 1;
+    && alquilerCoincide(paraObjetivo, calculo.monto);
   if (aplicado) {
     objetivo = alquilerFechas(objetivo).proximo;
     calculo = null;
@@ -6536,8 +6550,8 @@ async function cargarIcl() {
   iclEstado = 'cargando';
   try {
     const response = await fetch(ALQUILER.api + ALQUILER.inicio, { signal: AbortSignal.timeout(6000) });
-    const rows = (await response.json())?.results?.[0]?.detalle;
-    if (!response.ok || !Array.isArray(rows) || !rows.length) throw new Error('ICL sin datos');
+    const rows = iclFilasValidas((await response.json())?.results?.[0]?.detalle);
+    if (!response.ok || !rows.some((row) => row.fecha === ALQUILER.inicio)) throw new Error('ICL sin datos');
     iclCache = rows;
     iclEstado = 'ok';
   } catch {
@@ -6557,8 +6571,9 @@ function renderAlquilerAviso() {
   box.hidden = !(currentView === 'gastos' || currentView === 'fijos');
   if (box.hidden) return;
   if (iclEstado === 'sin-pedir') cargarIcl();
-  const estado = alquilerEstado(todayLocalISO(), iclCache, (fecha) => {
-    const row = alquilerFijo(fecha);
+  const hoy = todayLocalISO();
+  const estado = alquilerEstado(hoy, iclCache, (fecha) => {
+    const row = alquilerFijo(fijosLastDay(fecha.slice(0, 7)));
     return row ? Number(row.monto_estimado) : null;
   }, liveMode);
   const fecha = estado.objetivo.split('-').reverse().join('/');
@@ -6578,7 +6593,7 @@ function renderAlquilerAviso() {
     detalle = 'Consultando el ICL…';
   }
   const actualizar = liveMode && calculo?.oficial && estado.destacado
-    ? `<button type="button" class="fijos-secondary" data-write-action onclick="actualizarAlquiler('${estado.objetivo}', ${calculo.monto})" ${writePending || reloadPending || reloadFailed ? 'disabled' : ''}>Actualizar alquiler</button>` : '';
+    ? `<button type="button" class="fijos-secondary" data-write-action onclick="actualizarAlquiler('${alquilerDesde(estado.objetivo, hoy)}', ${calculo.monto})" ${writePending || reloadPending || reloadFailed ? 'disabled' : ''}>Actualizar alquiler</button>` : '';
   const reintentar = iclEstado === 'error' ? '<button type="button" class="fijos-secondary" onclick="reintentarIcl()">Reintentar</button>' : '';
   box.classList.toggle('destacado', estado.destacado);
   box.innerHTML = `<div><p class="alquiler-titulo">🔑 ${titulo}</p>${detalle ? `<p class="alquiler-detalle">${detalle}</p>` : ''}</div>
@@ -6592,7 +6607,7 @@ async function actualizarAlquiler(desde, monto) {
   await openForm('fixed-edit', row.id);
   const montoInput = document.getElementById('field-monto_estimado');
   const fechaInput = document.getElementById('field-vigente_desde');
-  if (!montoInput || !fechaInput) return;
+  if (!montoInput || !fechaInput || activeForm?.kind !== 'fixed-edit' || activeForm.row?.id !== row.id) return;
   montoInput.value = String(monto);
   fechaInput.value = desde;
 }

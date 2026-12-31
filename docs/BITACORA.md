@@ -1,5 +1,11 @@
 # Bitácora del Proyecto
 
+### [2026-12-31] - Aviso del ajuste de alquiler por ICL
+**Pedido de Juan (25/12):** recordatorio en la página de cuándo cambia el alquiler, según arquiler.com. Quedó programado en `lab/alquiler-icl` sin publicar hasta hoy.
+- Arriba en Gastos y Fijos; destacado desde 45 días antes. Contrato fijo en `ALQUILER` (app.js): $1.200.000 desde 01/02/2026, cada 4 meses. Si cambia el contrato, editar esa constante.
+- El navegador consulta el ICL al BCRA (variable 40). Antes del valor del día de ajuste el monto es parcial; ya publicado, "Actualizar alquiler" abre el formulario precargado y nada se guarda sin confirmar.
+- Las filas externas se validan y un error del aviso no corta la recarga del panel. Un ajuste vencido se carga desde el mes en curso.
+
 ### [2026-12-31] - Deuda neta incluye los fijos marcados en el Arranque
 **Pedido de Juan:** poder marcar "Pinki pagó las expensas" y que la deuda refleje su parte. El CEO (decisión delegada por Juan) eligió la versión mínima: sólo front, sin tocar saldar, cierre ni base.
 **Cambios (rama `lab/deuda-fijos`):**

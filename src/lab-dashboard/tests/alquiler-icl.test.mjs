@@ -4,7 +4,7 @@ import { runInNewContext } from 'node:vm';
 
 const source = readFileSync(new URL('../app.js', import.meta.url), 'utf8');
 const block = source.slice(source.indexOf('const ALQUILER = {'), source.indexOf('function alquilerFijo('));
-const api = runInNewContext(`${block}\n({ alquilerFechas, alquilerMonto, alquilerEstado })`);
+const api = runInNewContext(`${block}\n({ alquilerFechas, alquilerMonto, alquilerEstado, iclFilasValidas, alquilerDesde })`);
 
 // 30,03 / 36,54 / 39,19 son publicados por el BCRA; el de febrero 2027 es sintético.
 const serie = [['2027-01-16', 39.19], ['2026-10-01', 36.54], ['2026-02-01', 30.03]]
@@ -45,6 +45,18 @@ const sinApi = api.alquilerEstado('2026-12-25', null, cargado(1460140), true);
 assert.equal(sinApi.objetivo, '2027-02-01');
 assert.equal(sinApi.calculo, null);
 
+// Respuesta externa rara o maliciosa: se descarta, no se pinta ni rompe.
+assert.equal(JSON.stringify(api.iclFilasValidas([{ fecha: '2026-02-01', valor: 30.03 }, null, { fecha: '2027-01-<img src=x>', valor: 39 },
+  { fecha: '2027-01-02', valor: 'x' }, { fecha: '2027-01-03', valor: 0 }, { valor: 1 }])), '[{"fecha":"2026-02-01","valor":30.03}]');
+assert.equal(api.iclFilasValidas({}).length, 0);
+// Vencido: se carga desde el mes en curso; a futuro, desde la fecha del ajuste.
+assert.equal(api.alquilerDesde('2026-10-01', '2026-12-31'), '2026-12-01');
+assert.equal(api.alquilerDesde('2027-02-01', '2027-02-05'), '2027-02-01');
+assert.equal(api.alquilerDesde('2027-02-01', '2027-01-20'), '2027-02-01');
+// Un monto redondeado cuenta como cargado.
+assert.equal(api.alquilerEstado('2026-12-25', serie, cargado(1460000), true).vencido, false);
+assert.match(source, /try \{ renderAlquilerAviso\(\); \} catch/);
+
 // Render completo con DOM falso: parcial, oficial y API caída.
 const ui = source.slice(source.indexOf('const ALQUILER = {'), source.indexOf('loadAll().then('));
 const box = { classList: { toggle() {} } };
@@ -55,6 +67,7 @@ const view = runInNewContext(`${ui}\n({ renderAlquilerAviso, set(rows, estado) {
   fijosVigentes: () => [{ id: 1, subcategoria: 'Alquiler', monto_estimado: 1460140 }],
   fmtARS: (n) => `$${n}`,
   todayLocalISO: () => '2027-01-20',
+  fijosLastDay: (month) => `${month}-31`,
 });
 view.set(serie, 'ok');
 view.renderAlquilerAviso();
